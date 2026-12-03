@@ -1,5 +1,6 @@
 * Thu Dec 03 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
-- kamepoolalloc v1.4.0 also carries the change below.
+- kamepoolalloc v1.4.1: the change below, and atomic_smart_ptr's self-move
+  (Nov 19).  v1.4.0 was tagged on Nov 17, before either.
 - kamepoolalloc: a process that preloads or links the pool and then
   dlopen()s more than ~14 libraries with TLS of their own no longer dies of
   a stack overflow.  glibc sizes a thread's DTV for the modules present at
