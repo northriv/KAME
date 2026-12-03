@@ -1,3 +1,32 @@
+* Thu Dec 03 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
+- kamepoolalloc v1.4.0 also carries the change below.
+- kamepoolalloc: a process that preloads or links the pool and then
+  dlopen()s more than ~14 libraries with TLS of their own no longer dies of
+  a stack overflow.  glibc sizes a thread's DTV for the modules present at
+  startup plus a small surplus, and grows it inside __tls_get_addr with
+  malloc -- the pool's, when the pool is the process allocator.  Every
+  PoolAllocator<>::s_tls was global-dynamic, and the C++ thread_locals'
+  __tls_guard local-dynamic, so the pool's first access to them re-entered
+  __tls_get_addr on the same stale DTV, which grew it again:
+  _dl_resize_dtv -> malloc -> allocate_chunk_path -> __tls_get_addr ->
+  _dl_update_slotinfo -> _dl_resize_dtv -> ..., 139 618 frames deep on
+  Ubuntu 24.04 (glibc 2.39).  A downstream project met it on WSL2, where
+  libcuda's driver threads made their first allocations after the CUDA
+  libraries had loaded.  On ELF every TLS variable of the pool is now
+  initial-exec (ALLOC_TLS == ALLOC_TLS_IE, the three thread_local objects
+  marked too), and the library's build files pass -ftls-model=initial-exec,
+  which also reaches the compiler's __tls_guard (no attribute can).  This
+  loses nothing: the library already could not be dlopen()ed (INV-22) --
+  its hot initial-exec variables alone exceed glibc's surplus -- and one
+  loaded at startup gets static TLS of any size; the pool's is the same
+  ~27 KiB per thread as before.  macOS (its own TSD-slot scheme) and
+  Windows are unchanged.  New tests: alloc_tls_dtv_test (24 TLS modules
+  dlopen()ed, then a thread started before them allocates; SIGSEGV
+  before), alloc_tls_model_check (readelf: no DTPMOD / TLSDESC relocation
+  in the library).  Whoever compiles allocator.cpp into a shared library
+  of their own on ELF must pass -ftls-model=initial-exec too (README,
+  Build).
+
 * Thu Nov 19 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - atomic_smart_ptr: a local_shared_ptr or local_weak_ptr move-assigned to
   itself keeps its pointer, as std::shared_ptr and std::weak_ptr do

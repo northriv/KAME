@@ -46,6 +46,15 @@ contains(QMAKE_HOST.arch, x86) | contains(QMAKE_HOST.arch, x86_64) {
 
 INCLUDEPATH += $${_PRO_FILE_PWD_}
 
+# (§tls-ie) Every TLS access in the library must be initial-exec on ELF:
+# glibc grows a thread's DTV inside __tls_get_addr with malloc -- ours, when
+# the pool is the process allocator -- so a global- or local-dynamic access
+# from inside malloc recurses until the stack is gone (alloc_tls_dtv_test).
+# The source marks its own variables initial-exec; this flag also reaches the
+# compiler's `__tls_guard` for the C++ thread_local objects, which no
+# attribute can.  The library is load-at-startup only either way (INV-22).
+unix:!macx: QMAKE_CXXFLAGS += -ftls-model=initial-exec
+
 SOURCES += allocator.cpp
 
 HEADERS += \

@@ -307,22 +307,37 @@ inline void atomicStoreRelaxed(T *target, T value) noexcept {
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
-	#define ALLOC_TLS __thread //TLS for allocations, could be better for NUMA.
 	// Hot-path TLS variables: marked initial-exec to bypass libc's
 	// `__tls_get_addr` thunk (~15% of total runtime under the
 	// global-dynamic default on shared libraries).  IE lowers each
 	// access to a single `mov %fs:offset(,%idx,8),%reg` op.
 	//
-	// Cost: each IE TLS variable claims space in the program's static
-	// TLS block at load time, so the library can ONLY be loaded at
-	// process start (LD_PRELOAD or normal -l link) — NOT `dlopen`'d
-	// after startup, since dlopen has limited surplus static-TLS
-	// budget.  We restrict the IE marking to the small hot variables
-	// (on Linux `g_tls_page`, 432 B -- the per-bucket list heads, owner id
-	// and radix cache -- plus a few scalars, under 0.5 KiB); the larger
-	// cold TLS (tls_cross_dealloc_batch 16 KiB, the L1 recycle array)
-	// stays on global-dynamic.  Total static-TLS demand of the IE
-	// variables fits in the default Linux surplus budget (~4 KiB).
+	// (§tls-ie) On ELF *every* allocator TLS variable is initial-exec, the
+	// cold ones too (ALLOC_TLS == ALLOC_TLS_IE there; the C++ `thread_local`
+	// objects take ALLOC_TLS_IE_ATTR).  Not for speed: a global- or
+	// local-dynamic access from inside malloc recurses without bound.
+	// glibc grows a thread's DTV inside `__tls_get_addr` with `malloc` /
+	// `realloc` -- ours, when the pool is the process allocator -- and the
+	// pool's own GD access then re-enters `__tls_get_addr` on the same
+	// stale DTV, which grows it again: `_dl_resize_dtv -> malloc ->
+	// allocate_chunk_path -> __tls_get_addr -> _dl_update_slotinfo ->
+	// _dl_resize_dtv -> ...` until the stack is gone.  It takes only a
+	// process that dlopen()s more than ~14 libraries with TLS after
+	// startup (glibc's DTV surplus); WSL2's libcuda driver threads hit it
+	// in a downstream project, and alloc_tls_dtv_test reproduces it.
+	// jemalloc, tcmalloc and mimalloc use initial-exec for the same reason.
+	//
+	// Cost: none in what can load the library.  IE TLS claims space in the
+	// static TLS block, so the library loads only at process start
+	// (LD_PRELOAD or a normal -l link) and cannot be dlopen()ed afterwards
+	// -- which was already so (INV-22): the hot IE variables alone exceed
+	// glibc's surplus for dlopen.  A library loaded at startup gets static
+	// TLS of any size; the pool's is ~27 KiB per thread (the 16 KiB
+	// cross-thread batch and the 6.4 KiB L1 array are most of it), the same
+	// bytes it used before, now reached by %fs offset.
+	//
+	// macOS keeps its own scheme (KAME_FAST_TSD: a TSD-slot pointer to the
+	// global-dynamic page; Mach-O's TLV thunks are a different mechanism).
 	//
 	// Windows carve-out: `tls_model("initial-exec")` targets the
 	// ELF/Mach-O `__tls_get_addr` thunk, which doesn't exist on the
@@ -339,11 +354,20 @@ inline void atomicStoreRelaxed(T *target, T value) noexcept {
 	// (or one `__emutls_get_address` call on emutls builds) — measurable
 	// but tiny compared to the cost of a corrupted pool state.
 	#if defined(_WIN32) || defined(__WIN32__) || defined(WINDOWS)
+		#define ALLOC_TLS_IE_ATTR
+		#define ALLOC_TLS __thread
 		#define ALLOC_TLS_IE __thread
+	#elif defined(__ELF__)
+		#define ALLOC_TLS_IE_ATTR __attribute__((tls_model("initial-exec")))
+		#define ALLOC_TLS __thread ALLOC_TLS_IE_ATTR
+		#define ALLOC_TLS_IE __thread ALLOC_TLS_IE_ATTR
 	#else
+		#define ALLOC_TLS_IE_ATTR
+		#define ALLOC_TLS __thread //TLS for allocations, could be better for NUMA.
 		#define ALLOC_TLS_IE __thread __attribute__((tls_model("initial-exec")))
 	#endif
 #else
+	#define ALLOC_TLS_IE_ATTR
 	#define ALLOC_TLS thread_local
 	#define ALLOC_TLS_IE thread_local
 #endif

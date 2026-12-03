@@ -212,11 +212,17 @@ K-major layout: `g_lrc[k].slots[idx]`, `k ∈ [0,LRC_K_MAX)`, `idx ∈
   read is HB-before the cross-thread release; the post-clear-read bug is
   caught as a data race on `live`/`dll_next`).
 
-- **INV-22** — Hot TLS (`g_thread_freelist_ptr`, `s_tls_owner_id`,
-  `s_alloc_tls_off`, the L1/stats/lazy IE-TLS pointers) is `initial-exec`;
-  the library therefore **cannot be `dlopen`'d** after startup (must be
-  `LD_PRELOAD`/`-l` linked or inline-compiled). · *ALLOC_TLS_IE* · *breaks:
-  `dlopen` fails / static-TLS surplus exhaustion* · **comment-only**.
+- **INV-22** — On ELF *all* pool TLS is `initial-exec` (§tls-ie: every
+  `ALLOC_TLS` variable, the three `thread_local` objects, and through
+  `-ftls-model=initial-exec` the compiler's `__tls_guard`); the library
+  therefore **cannot be `dlopen`'d** after startup (must be `LD_PRELOAD`/`-l`
+  linked or inline-compiled).  No global-/local-dynamic access may come
+  back: glibc grows the DTV with the pool's `malloc` inside
+  `__tls_get_addr`, so one recurses there without bound. · *ALLOC_TLS,
+  ALLOC_TLS_IE, ALLOC_TLS_IE_ATTR, the build files' -ftls-model* · *breaks:
+  `dlopen` fails / static-TLS surplus exhaustion; a DTPMOD/TLSDESC access →
+  stack overflow once a process dlopen()s ~15 TLS libraries* · **test**
+  (`alloc_tls_model_check`, `alloc_tls_dtv_test`).
 
 - **INV-23** — After `AllocThreadExitCleanup::~dtor` sets `s_alloc_tls_off`,
   any later allocation on that thread falls through to `std::malloc` (pool TLS

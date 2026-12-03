@@ -158,7 +158,9 @@ handoff), §rss (an L1 band opens only on its thread's own demand; FS=true
 chunks pre-filled a page at a time), `kame_pool_trim()`'s flush of the
 cross-thread batch, and every `KAME_POOL_*` knob read once at load — a
 `getenv` from inside an allocation killed processes that call `setenv`
-(CPython at start-up) under `DYLD_INSERT_LIBRARIES` on macOS.  Where
+(CPython at start-up) under `DYLD_INSERT_LIBRARIES` on macOS — and §tls-ie:
+initial-exec TLS throughout on ELF, as a process that `dlopen()`ed more than
+~14 libraries with TLS overflowed its stack in glibc's DTV growth.  Where
 the text below compares against "v1.2.1", that is the
 allocator of KAME master `45f1d07f9`, which was never tagged: its changes
 (v1.2.0's single-thread regressions fixed, `kame_pool_trim()`, the macOS
@@ -850,6 +852,19 @@ make
 # produces libkamepoolalloc.dylib (macOS) / libkamepoolalloc.so (Linux)
 ```
 
+**Building `allocator.cpp` into a shared library yourself (ELF):** pass
+`-ftls-model=initial-exec`, as `kamepoolalloc.pro` and both CMake files do
+(§tls-ie).  glibc grows a thread's DTV inside `__tls_get_addr` with `malloc`
+— the pool's, once it is the process allocator — so any global- or
+local-dynamic TLS access in the pool recurses there until the stack is gone
+(a process need only `dlopen()` ~15 libraries with TLS).  The source marks
+its own variables initial-exec; the flag also covers the compiler's
+`__tls_guard` for the C++ `thread_local` objects, which no attribute can.
+`alloc_tls_model_check` (`readelf`: no `DTPMOD` / `TLSDESC` relocation) and
+`alloc_tls_dtv_test` check it.  As before (INV-22), the library loads only
+at process start (`LD_PRELOAD` or `-l`), never by `dlopen()`; macOS and
+Windows need nothing.
+
 ### Standalone (cmake test scaffold)
 
 ```bash
@@ -1493,6 +1508,7 @@ four-tier general allocator.  Selected milestones (full history in `git log`):
 | ded-fast | the dedicated tier (32 KiB – 4 MiB) pops and pushes the thread's L1 off `KameTlsPage`, and hands a recycled dedicated chunk back without re-stamping it — 292 → 135 instructions per 64 KiB pair, 2.2–2.6× on x86 |
 | mt-scale | the per-thread L1 scales its depth `k_eff` before dropping size classes, so 1 MiB stays in L1 at 32–128 threads (7.5–32×); FS=false ALIGN ≤ 64 claims a whole bitmap word per miss and batches cross-thread frees (`CAP_VAR` 256) — 1 KiB SPSC handoff 1.9–2.0× |
 | rss | an L1 size band opens only on its own thread's demand (a streamer's consumer no longer hoards its frees); FS=true chunks pre-filled one page, then ~16 KiB per miss — 32 sparse threads 181 → 21 MiB, `bench_frame` peak RSS −19 % |
+| tls-ie | every pool TLS variable initial-exec on ELF, and `-ftls-model=initial-exec` for the compiler's `__tls_guard`: glibc grows the DTV with the pool's `malloc` inside `__tls_get_addr`, where a dynamic-TLS access recursed without bound |
 
 ## Acknowledgements
 
