@@ -41,6 +41,16 @@ target_include_directories(kamepoolalloc PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/kamepoolalloc>)
 target_compile_definitions(kamepoolalloc PUBLIC KAMEPOOLALLOC_DYLIB)
+# (§tls-ie) Every TLS access in the library must be initial-exec on ELF:
+# glibc grows a thread's DTV inside __tls_get_addr with malloc -- ours, when
+# the pool is the process allocator -- so a global- or local-dynamic access
+# from inside malloc recurses until the stack is gone (alloc_tls_dtv_test).
+# The source marks its own variables initial-exec; this flag also reaches the
+# compiler's `__tls_guard` for the C++ thread_local objects, which no
+# attribute can.  The library is load-at-startup only either way (INV-22).
+if(UNIX AND NOT APPLE)
+    target_compile_options(kamepoolalloc PRIVATE -ftls-model=initial-exec)
+endif()
 
 # Hot-path codegen (see tests/CMakeLists.txt for the rationale): bind intra-DSO
 # self-calls directly instead of via the PLT; /utf-8 fixes MSVC CP932 comment

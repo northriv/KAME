@@ -819,7 +819,7 @@ struct AllocThreadExitCleanup {
 // batch is flushed before AllocThreadExitCleanup tears down chunks — the
 // ordering invariant the previous XThreadLocal PerThread LIFO chain
 // guaranteed.
-thread_local AllocThreadExitCleanup tls_alloc_thread_exit_cleanup;
+thread_local AllocThreadExitCleanup tls_alloc_thread_exit_cleanup ALLOC_TLS_IE_ATTR;   // (§tls-ie)
 
 // Cross-thread dealloc batch — per-thread parallel arrays of slot
 // pointers and their owning chunks.  Parallel-array (SoA) layout is
@@ -991,7 +991,7 @@ struct CrossDeallocBatch {
         kame_mark_thread_torn_down();
     }
 };
-thread_local CrossDeallocBatch tls_cross_dealloc_batch;
+thread_local CrossDeallocBatch tls_cross_dealloc_batch ALLOC_TLS_IE_ATTR;   // (§tls-ie)
 
 // drain_thread_slot_freelists (defined below) is a retained no-op stub.
 // Owner-thread freelists are chunk-local and drained per-chunk by
@@ -7551,7 +7551,7 @@ struct L1Storage {
     L1KArray rows[LRC_K_L1];           // 32 × 200 = 6.4 KiB / thread
     unsigned k_eff;                    // per-thread effective K depth in [1, LRC_K_L1]
 };
-ALLOC_TLS    L1Storage tls_l1_storage;            // GD TLS (too big for IE surplus)
+ALLOC_TLS    L1Storage tls_l1_storage;            // IE on ELF (§tls-ie), GD elsewhere
 ALLOC_TLS_IE L1KArray *tls_l1         = nullptr;  // cached &tls_l1_storage.rows[0] (IE)
 // (teardown) Set true by `l1_drain()` once this thread's L1 has been flushed
 // to the global L2 at thread exit.  A large/dedicated free arriving AFTER the
@@ -7574,7 +7574,7 @@ void l1_drain() noexcept;   // fwd (defined after global_push)
 // thread exit AND decrements the armed-thread count.  Split-storage (§23):
 // the DATA is IE-TLS; this carries only the C++ destructor.
 struct L1Drain { void touch() noexcept {} ~L1Drain() noexcept { l1_drain(); } };
-thread_local L1Drain tls_l1_drain;
+thread_local L1Drain tls_l1_drain ALLOC_TLS_IE_ATTR;   // (§tls-ie)
 
 // Materialise the L1 base (one-time per thread on first `l1_pop_fit` within
 // `[0, LRC_N_MAX_L1]`: cache the GD array address, compute the per-thread

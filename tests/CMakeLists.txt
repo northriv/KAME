@@ -52,6 +52,16 @@ if(USE_KAME_ALLOCATOR AND NOT TARGET kamepoolalloc)
     target_include_directories(kamepoolalloc PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..)
     target_compile_definitions(kamepoolalloc PUBLIC KAMEPOOLALLOC_DYLIB)
+    # (§tls-ie) Every TLS access in the library must be initial-exec on ELF:
+    # glibc grows a thread's DTV inside __tls_get_addr with malloc -- ours, when
+    # the pool is the process allocator -- so a global- or local-dynamic access
+    # from inside malloc recurses until the stack is gone (alloc_tls_dtv_test).
+    # The source marks its own variables initial-exec; this flag also reaches the
+    # compiler's `__tls_guard` for the C++ thread_local objects, which no
+    # attribute can.  The library is load-at-startup only either way (INV-22).
+    if(UNIX AND NOT APPLE)
+        target_compile_options(kamepoolalloc PRIVATE -ftls-model=initial-exec)
+    endif()
     # Hot-path codegen: hide the (inline, COMDAT/weak) internal functions so
     # intra-DSO self-calls bind DIRECTLY instead of through the PLT.  Without
     # `-fvisibility-inlines-hidden`, `kame_free`'s call to the inline
@@ -284,6 +294,26 @@ if(USE_KAME_ALLOCATOR)
     add_executable(alloc_dedicated_fast_test_dynamic alloc_dedicated_fast_test.cpp)
     target_link_libraries(alloc_dedicated_fast_test_dynamic kamepoolalloc Threads::Threads)
 
+    # (§tls-ie) A process that dlopen()s more TLS-using libraries than glibc's
+    # DTV surplus (~14) makes glibc grow the DTV with the pool's malloc from
+    # inside __tls_get_addr; any dynamic-TLS access in the pool then recursed
+    # until the stack was gone.  24 small TLS modules, dlopen()ed by a binary
+    # whose malloc is the pool, with a thread started before them making its
+    # first allocations after.  Plus a readelf check that the library has no
+    # dynamic-TLS relocation left (Linux / ELF).
+    if(UNIX AND NOT APPLE)
+        set(_tls_dtv_mods "")
+        foreach(i RANGE 1 24)
+            add_library(alloc_tls_dtv_mod${i} MODULE alloc_tls_dtv_mod.c)
+            set_target_properties(alloc_tls_dtv_mod${i} PROPERTIES PREFIX "")
+            list(APPEND _tls_dtv_mods alloc_tls_dtv_mod${i})
+        endforeach()
+        add_executable(alloc_tls_dtv_test alloc_tls_dtv_test.cpp)
+        target_link_libraries(alloc_tls_dtv_test kamepoolalloc Threads::Threads ${CMAKE_DL_LIBS})
+        add_dependencies(alloc_tls_dtv_test ${_tls_dtv_mods})
+        find_program(KAME_READELF NAMES readelf)
+    endif()
+
     # (§28) Cap-eviction (kame_pool_set_large_cache_cap synchronous shrink) test.
     # Verifies the two-phase K-then-N reduction, MT race-safety, and round-trip
     # behaviour.  Pool-only (uses the kame_pool_* C API directly).
@@ -492,6 +522,16 @@ if(USE_KAME_ALLOCATOR)
     add_test(NAME alloc_thread_exit_unarmed_test_dynamic COMMAND alloc_thread_exit_unarmed_test_dynamic)
     add_test(NAME alloc_dedicated_fast_test COMMAND alloc_dedicated_fast_test)
     add_test(NAME alloc_dedicated_fast_test_dynamic COMMAND alloc_dedicated_fast_test_dynamic)
+    if(UNIX AND NOT APPLE)
+        add_test(NAME alloc_tls_dtv_test
+                 COMMAND alloc_tls_dtv_test $<TARGET_FILE_DIR:alloc_tls_dtv_mod1> 24)
+        if(KAME_READELF)
+            # Fails on any global-/local-dynamic or TLS-descriptor relocation.
+            add_test(NAME alloc_tls_model_check
+                     COMMAND sh -c "! ${KAME_READELF} -rW \"$1\" | grep -E 'DTPMOD|TLSDESC|TLS_DESC'"
+                             sh $<TARGET_FILE:kamepoolalloc>)
+        endif()
+    endif()
     add_test(NAME alloc_evict_test COMMAND alloc_evict_test)
     add_test(NAME alloc_stats_test COMMAND alloc_stats_test)
     add_test(NAME alloc_realtime_mode_test COMMAND alloc_realtime_mode_test)
