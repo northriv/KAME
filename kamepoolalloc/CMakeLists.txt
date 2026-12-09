@@ -48,8 +48,18 @@ target_compile_definitions(kamepoolalloc PUBLIC KAMEPOOLALLOC_DYLIB)
 # The source marks its own variables initial-exec; this flag also reaches the
 # compiler's `__tls_guard` for the C++ thread_local objects, which no
 # attribute can.  The library is load-at-startup only either way (INV-22).
+# KAMEPOOLALLOC_DLOPEN_SAFE_TLS (§tls-dlopen) builds the opposite: dynamic TLS,
+# so the library can be dlopen()ed, at the price of leaving the libc malloc
+# family alone (NO_LIBC_INTERPOSE; operator new/delete stay pooled).
+option(KAMEPOOLALLOC_DLOPEN_SAFE_TLS
+    "ELF: dynamic TLS so the library can be dlopen()ed; implies KAMEPOOLALLOC_NO_LIBC_INTERPOSE" OFF)
 if(UNIX AND NOT APPLE)
-    target_compile_options(kamepoolalloc PRIVATE -ftls-model=initial-exec)
+    if(KAMEPOOLALLOC_DLOPEN_SAFE_TLS)
+        target_compile_definitions(kamepoolalloc PRIVATE
+            KAMEPOOLALLOC_DLOPEN_SAFE_TLS KAMEPOOLALLOC_NO_LIBC_INTERPOSE)
+    else()
+        target_compile_options(kamepoolalloc PRIVATE -ftls-model=initial-exec)
+    endif()
 endif()
 
 # Hot-path codegen (see tests/CMakeLists.txt for the rationale): bind intra-DSO

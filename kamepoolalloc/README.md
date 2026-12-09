@@ -867,6 +867,20 @@ its own variables initial-exec; the flag also covers the compiler's
 at process start (`LD_PRELOAD` or `-l`), never by `dlopen()`; macOS and
 Windows need nothing.
 
+**Embedding the pool in a module that is `dlopen()`ed (ELF)** — a Python
+extension, a plugin — fails by default: the module will not load (`cannot
+allocate memory in static TLS block`), because initial-exec TLS must fit in
+glibc's static-TLS surplus, a few hundred bytes after startup, and the pool
+needs ~27 KiB per thread.  Build it with `-DKAMEPOOLALLOC_DLOPEN_SAFE_TLS
+-DKAMEPOOLALLOC_NO_LIBC_INTERPOSE`, and without `-ftls-model=initial-exec`
+(CMake: `-DKAMEPOOLALLOC_DLOPEN_SAFE_TLS=ON` sets all three).  The pool then
+uses dynamic TLS and leaves the libc `malloc` family alone; `operator
+new`/`delete` and the `kame_pool_*` API stay pooled.  The pairing is required
+— an `#error` refuses the flag without `NO_LIBC_INTERPOSE`, or with
+`FULL_INTERCEPT` — because dynamic TLS is safe only while the pool is not the
+process `malloc` (the DTV recursion above).  Each TLS access then costs a
+`__tls_get_addr` (or TLSDESC) call instead of one `%fs` load.
+
 ### Standalone (cmake test scaffold)
 
 ```bash

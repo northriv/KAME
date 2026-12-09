@@ -222,7 +222,11 @@ K-major layout: `g_lrc[k].slots[idx]`, `k ∈ [0,LRC_K_MAX)`, `idx ∈
   ALLOC_TLS_IE, ALLOC_TLS_IE_ATTR, the build files' -ftls-model* · *breaks:
   `dlopen` fails / static-TLS surplus exhaustion; a DTPMOD/TLSDESC access →
   stack overflow once a process dlopen()s ~15 TLS libraries* · **test**
-  (`alloc_tls_model_check`, `alloc_tls_dtv_test`).
+  (`alloc_tls_model_check`, `alloc_tls_dtv_test`).  The one sanctioned
+  exception is `KAMEPOOLALLOC_DLOPEN_SAFE_TLS` (§tls-dlopen): dynamic TLS for
+  a pool compiled into a `dlopen`'d module, legal only with
+  `KAMEPOOLALLOC_NO_LIBC_INTERPOSE` and without `FULL_INTERCEPT` (an `#error`
+  enforces it), since then the DTV grows with libc's `malloc`, not the pool's.
 
 - **INV-23** — After `AllocThreadExitCleanup::~dtor` sets `s_alloc_tls_off`,
   any later allocation on that thread falls through to `std::malloc` (pool TLS
