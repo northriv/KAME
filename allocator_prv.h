@@ -357,6 +357,24 @@ inline void atomicStoreRelaxed(T *target, T value) noexcept {
 		#define ALLOC_TLS_IE_ATTR
 		#define ALLOC_TLS __thread
 		#define ALLOC_TLS_IE __thread
+	#elif defined(__ELF__) && defined(KAMEPOOLALLOC_DLOPEN_SAFE_TLS)
+		// (§tls-dlopen) Opt-in for a pool compiled into a module that is
+		// dlopen()ed -- a Python extension, a plugin.  Static TLS cannot
+		// come from dlopen (glibc's surplus is a few hundred bytes after
+		// startup; the pool needs ~27 KiB), so the module would fail to
+		// load ("cannot allocate memory in static TLS block").  Dynamic
+		// TLS is safe only while the pool is NOT the process malloc: then
+		// glibc's DTV growth inside __tls_get_addr calls libc's malloc, not
+		// ours, and nothing recurses.  Hence the two prerequisites below;
+		// operator new/delete stay pooled.  Cost: each TLS access goes
+		// through __tls_get_addr (or a TLSDESC call) instead of one %fs
+		// load.  Do not also pass -ftls-model=initial-exec.
+		#if !defined(KAMEPOOLALLOC_NO_LIBC_INTERPOSE) || defined(KAMEPOOLALLOC_FULL_INTERCEPT)
+			#error "KAMEPOOLALLOC_DLOPEN_SAFE_TLS needs KAMEPOOLALLOC_NO_LIBC_INTERPOSE and no KAMEPOOLALLOC_FULL_INTERCEPT: dynamic TLS recurses without bound when the pool is the process malloc (INV-22)"
+		#endif
+		#define ALLOC_TLS_IE_ATTR
+		#define ALLOC_TLS __thread
+		#define ALLOC_TLS_IE __thread
 	#elif defined(__ELF__)
 		#define ALLOC_TLS_IE_ATTR __attribute__((tls_model("initial-exec")))
 		#define ALLOC_TLS __thread ALLOC_TLS_IE_ATTR
