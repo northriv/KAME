@@ -24,6 +24,7 @@ os.environ["KAME_MCP_LOG_DIR"] = _TMP          # before import: _LOG_DIR is read
 os.environ["KAME_MCP_NO_LOG"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "kame" / "script"))
 import kame_mcp_server as m  # noqa: E402
+_real_get_client = m._get_client   # use() replaces it; MatplotlibSetup needs the real one
 
 
 class FakeKernel:
@@ -360,6 +361,118 @@ class CallOrigin(unittest.TestCase):
         rec = self._last_line(None)
         self.assertNotIn("model", rec)
         self.assertNotIn("run_id", rec)
+
+
+class MatplotlibSetup(unittest.TestCase):
+    """The `%matplotlib inline` a connection sends must leave KAME's loop on.
+
+    IPython's enable_matplotlib() ends in shell.enable_gui(None) for the
+    inline backend, which set kernel.eventloop to None: kame_pybind_one_iteration
+    stopped and Open Measurement sat at "starting" (2026-11-24, 2026-12-04).
+    Here the setup code _get_client() really sends is run against a shell whose
+    magic does what IPython's does.  Verified against real kernels (ipykernel
+    6.29 and 7.2) outside this suite; this pins the logic."""
+
+    class Client:
+        def __init__(self):
+            self.sent, self._n = [], 0
+
+        def load_connection_file(self, path):
+            pass
+
+        def start_channels(self):
+            pass
+
+        def wait_for_ready(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def execute(self, code, **kw):
+            self.sent.append(code)
+            self._n += 1
+            return "id%d" % self._n
+
+        def get_iopub_msg(self, timeout=None):
+            return {"parent_header": {"msg_id": "id%d" % self._n},
+                    "msg_type": "status", "content": {"execution_state": "idle"}}
+
+    def _setup_code(self):
+        tmp = Path(tempfile.mkdtemp(dir=_TMP))
+        (tmp / "kernel.json").write_text("{}")
+        (tmp / "info.json").write_text(json.dumps({"connection_file": str(tmp / "kernel.json")}))
+        client = self.Client()
+        saved = (m._conn_info_path, m.jupyter_client.BlockingKernelClient, m._client)
+        m._conn_info_path = lambda: tmp / "info.json"
+        m.jupyter_client.BlockingKernelClient = lambda: client
+        m._client = None
+        try:
+            _real_get_client()
+        finally:
+            m._conn_info_path, m.jupyter_client.BlockingKernelClient, m._client = saved
+        code = [c for c in client.sent if "matplotlib" in c and "inline" in c
+                and "rcParams" not in c]
+        self.assertEqual(len(code), 1, client.sent)
+        return code[0]
+
+    def _run(self, loop_name, guard):
+        def kame_loop(kernel):
+            pass
+        loop_map = {None: None, "inline": None, "kamepybind11": kame_loop, "qt": lambda k: None}
+        kernel = types.SimpleNamespace(eventloop=loop_map[loop_name])
+
+        class Shell:
+            # ipykernel's ZMQInteractiveShell.enable_gui, then IPython's magic
+            def enable_gui(self, gui=None):
+                kernel.eventloop = loop_map[gui]
+
+            def run_line_magic(self, name, arg):
+                self.enable_gui(None)
+
+        shell = Shell()
+        shell.kernel = kernel
+        if guard:   # what xpythonsupport.py's _kame_keep_loop_on_gui_off installs
+            real = shell.enable_gui
+            shell.enable_gui = guard_fn = (
+                lambda gui=None: None if (kernel.eventloop is kame_loop and loop_map.get(gui, 0) is None)
+                else real(gui))
+        fake = types.ModuleType("ipykernel.eventloops")
+        fake.loop_map = loop_map
+        saved = {k: sys.modules.get(k) for k in ("ipykernel", "ipykernel.eventloops")}
+        sys.modules["ipykernel"] = types.ModuleType("ipykernel")
+        sys.modules["ipykernel.eventloops"] = fake
+        ns = {"get_ipython": lambda: shell}
+        code = self._setup_code()
+        try:
+            if code.startswith("%"):     # a bare magic, as the server once sent
+                shell.run_line_magic(*code[1:].split(None, 1))
+            else:
+                exec(code, ns)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        left = [k for k in ns if k.startswith("_kame")]
+        return kernel.eventloop, loop_map, shell, (guard_fn if guard else None), left
+
+    def test_kame_loop_survives(self):
+        loop, loop_map, shell, _, left = self._run("kamepybind11", guard=False)
+        self.assertIs(loop, loop_map["kamepybind11"])
+        self.assertNotIn("enable_gui", vars(shell))     # nothing left on the shell
+        self.assertEqual(left, [])
+
+    def test_kame_guard_is_put_back(self):
+        loop, loop_map, shell, guard_fn, _ = self._run("kamepybind11", guard=True)
+        self.assertIs(loop, loop_map["kamepybind11"])
+        self.assertIs(vars(shell)["enable_gui"], guard_fn)
+
+    def test_other_kernels_get_plain_inline(self):
+        loop, _, shell, _, _ = self._run("qt", guard=False)   # not KAME's loop: untouched rules
+        self.assertIsNone(loop)
+        self.assertNotIn("enable_gui", vars(shell))
 
 
 if __name__ == "__main__":

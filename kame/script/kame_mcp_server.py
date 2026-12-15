@@ -494,7 +494,41 @@ def _get_client() -> jupyter_client.BlockingKernelClient:
     # it — including the caller's first real execute, which then produces no
     # iopub output at all and times out. Observed live: every fresh
     # connection's first tool call timed out, the second was instant.
-    client.execute("%matplotlib inline", stop_on_error=False)
+    #
+    # `%matplotlib inline` ends in enable_gui() for a gui that ipykernel maps
+    # to no loop, which takes KAME's `%gui kamepybind11` hook away with it:
+    # kame_pybind_one_iteration() stops, and Open Measurement and every other
+    # Script-pane start sit at "starting" for ever (seen on IPython 8.25 /
+    # ipykernel 6.29, 2026-11 and 2026-12).  KAME itself now refuses that
+    # (_kame_keep_loop_on_gui_off in xpythonsupport.py); this does the same,
+    # for this one call, for a KAME that predates it.  It has to keep the loop
+    # from changing at all: switching it back afterwards (None -> loop) makes
+    # ipykernel start a second enter_eventloop() chain, and on ipykernel 7,
+    # which no longer checks its queue before re-entering the hook, two hooks
+    # answer each request only when the next one arrives.
+    client.execute(
+        "_kame_ip = get_ipython()\n"
+        "_kame_had = 'enable_gui' in vars(_kame_ip)\n"
+        "_kame_eg = _kame_ip.enable_gui\n"
+        "def _kame_keep_loop(gui=None):\n"
+        "    from ipykernel.eventloops import loop_map\n"
+        "    k = getattr(_kame_ip, 'kernel', None)\n"
+        "    if (k is not None and k.eventloop is not None\n"
+        "            and k.eventloop is loop_map.get('kamepybind11')\n"
+        "            and gui in loop_map and loop_map[gui] is None):\n"
+        "        return\n"
+        "    return _kame_eg(gui)\n"
+        "_kame_ip.enable_gui = _kame_keep_loop\n"
+        "try:\n"
+        "    _kame_ip.run_line_magic('matplotlib', 'inline')\n"
+        "finally:\n"
+        "    if _kame_had:\n"
+        "        _kame_ip.enable_gui = _kame_eg\n"
+        "    else:\n"
+        "        del _kame_ip.enable_gui\n"
+        "    del _kame_ip, _kame_had, _kame_eg, _kame_keep_loop\n",
+        stop_on_error=False,
+    )
     client.execute(
         "try:\n"
         "    import matplotlib as _mpl\n"

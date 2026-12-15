@@ -3229,6 +3229,30 @@ if not HasIPython:
 		kame_pybind_one_iteration()
 else:
 
+	#`%matplotlib inline` must not switch KAME's loop off.  IPython's
+	#enable_matplotlib() ends in shell.enable_gui(gui), and for the inline
+	#backend that gui is None (IPython 8.25 and 8.31), which ipykernel maps to no
+	#loop at all, so kernel.eventloop became None and the hook below was never
+	#entered again.  Nothing then ran
+	#kame_pybind_one_iteration(): Open Measurement sat at "starting" with no load
+	#thread, and so did every other Script-pane start.  The MCP server runs
+	#`%matplotlib inline` on each connection, and so does many a notebook's
+	#first cell.  (Before ipykernel 7 support the hook never returned, so the
+	#change went unnoticed; since 8641a0e1b it returns whenever a request is
+	#pending, and ipykernel stops re-entering it once the loop is None.)
+	#A request for no loop therefore leaves this one in place: inline plots need
+	#none.  A request for another toolkit still goes through, so ipykernel goes on
+	#refusing it ("Cannot activate multiple GUI eventloops").
+	def _kame_keep_loop_on_gui_off(kernel, loop):
+		from ipykernel.eventloops import loop_map
+		shell = kernel.shell
+		real_enable_gui = shell.enable_gui
+		def enable_gui(gui=None):
+			if kernel.eventloop is loop and gui in loop_map and loop_map[gui] is None:
+				return
+			return real_enable_gui(gui)
+		shell.enable_gui = enable_gui
+
 	@register_integration('kamepybind11')
 	def loop_kamepysupport(kernel):
 		import asyncio
@@ -3447,6 +3471,11 @@ else:
 				kernel.shell.events.register('post_run_cell', _kame_post_run_cell)
 			except Exception:
 				sys.stderr.write("KAME: executing-cell status unavailable: "
+								 + str(traceback.format_exc()))
+			try:
+				_kame_keep_loop_on_gui_off(kernel, loop_kamepysupport)
+			except Exception:
+				sys.stderr.write("KAME: `%matplotlib inline` may stop KAME's loop: "
 								 + str(traceback.format_exc()))
 			# `Kernel.do_one_iteration` is the ipykernel <= 6 coroutine that
 			# pumped one shell message per call.  ipykernel 7 removed it (the
