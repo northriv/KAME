@@ -644,6 +644,7 @@ void XAutoLCTuner::onTargetChanged(const Snapshot &shot, XValueNodeBase *node) {
         tr[ *this].noImprovement = 0;
         tr[ *this].scanAxis = -1;
         tr[ *this].scanPoints.reset();
+        tr[ *this].moveWatch = lctuner::MoveWatch();
     });
 
     shared_ptr<XNetworkAnalyzer> na__ = shot_this[ *netana()];
@@ -906,6 +907,45 @@ XAutoLCTuner::scanContinue(Transaction &tr, const Snapshot &shot_this,
         20.0 * log10(std::max(pts[imin].second, 1e-10)), best);
     throw XSkippedRecordError(__FILE__, __LINE__);
 }
+void
+XAutoLCTuner::watchMove(Transaction &tr, const Snapshot &shot_na) {
+    const Snapshot &shot_this(tr);
+    if( !shot_this[ *tuning()]) {
+        //Aborted: the STMs finish the step, as they did before there was a
+        //watch, and the tune no longer decides anything about them.
+        tr[ *this].moveWatch.armed = false;
+        return;
+    }
+    if(shot_this[ *this].moveWatch.stopped) {
+        tr[ *this].stopSTMs = true; //until they have; a stop that did not reach them is sent again.
+        return;
+    }
+    const shared_ptr<XNetworkAnalyzer> na__ = shot_this[ *netana()];
+    if( !na__)
+        return;
+    double f0 = shot_this[ *target()];
+    int len = shot_na[ *na__].length();
+    //trace() is at(0) of the points: there must be some.  A reading of none
+    //is no dip, which counts the angle turned as blind.
+    lctuner::TraceReading reading;
+    if(len >= 5)
+        reading = lctuner::readTrace(shot_na[ *na__].trace(), len,
+            shot_na[ *na__].startFreq(), shot_na[ *na__].freqInterval(), f0);
+    auto watch = shot_this[ *this].moveWatch;
+    auto verdict = watch.update(reading, f0, shot_this[ *this].positionsSeen);
+    tr[ *this].moveWatch = watch;
+    if(verdict == lctuner::MoveWatch::Verdict::Go)
+        return;
+    tr[ *this].stopSTMs = true;
+    XString seen;
+    if(reading.dip)
+        seen += formatString("dip at %.4f MHz, ", reading.dipFreq);
+    if(std::isfinite(reading.rlAtF0))
+        seen += formatString("%.2f dB at f0, ", 20.0 * log10(std::max(reading.rlAtF0, 1e-10)));
+    tr[ *m_status] = formatString("Stopping the step, %s: %sSTM1 %.1f, STM2 %.1f deg.",
+        lctuner::MoveWatch::describe(verdict), seen.c_str(),
+        shot_this[ *this].positionsSeen[0], shot_this[ *this].positionsSeen[1]);
+}
 //Alternate and Servo: the searches that see through backlash, in
 //lctunersearch.h.  The search is a pure function of what it has seen, so the
 //Payload keeps only that log, and every sweep replays it (lctuner::next()).
@@ -1011,6 +1051,7 @@ XAutoLCTuner::analyze(Transaction &tr, const Snapshot &shot_emitter,
         }
     }
     tr[ *this].searchMoved = false;
+    tr[ *this].stopSTMs = false;
 
     if( !shot_this[ *useSTM1()]) stm1__.reset();
     if( !shot_this[ *useSTM2()]) stm2__.reset();
@@ -1020,6 +1061,9 @@ XAutoLCTuner::analyze(Transaction &tr, const Snapshot &shot_emitter,
     if( !scanning && ((stm1__ && !shot_others[ *stm1__->ready()]) ||
             ( stm2__  && !shot_others[ *stm2__->ready()]))) {
         tr[ *this].timeSTMChanged = XTime::now();
+        //Skipped for the tune, but read for whether to stop a Newton step.
+        if(shot_this[ *this].moveWatch.armed)
+            watchMove(tr, shot_na);
         throw XSkippedRecordError(__FILE__, __LINE__); //STM is moving. skip.
     }
 
@@ -1029,6 +1073,7 @@ XAutoLCTuner::analyze(Transaction &tr, const Snapshot &shot_emitter,
             throw XSkippedRecordError(__FILE__, __LINE__); //STM ready status is too old. Useless.
         }
         tr[ *this].timeSTMChanged = {}; //valid ready state are confirmed.
+        tr[ *this].moveWatch.armed = false; //at rest: the step is over, cut short or not.
         tr[ *this].taintedCount = 1; //# of incoming traces to be skipped.
 //        if((stm1__ && (shot_this[ *this].timeAwared() - shot_others[ *stm1__].time() < 0)) ||
 //            (stm2__ && (shot_this[ *this].timeAwared() - shot_others[ *stm2__].time() < 0)))
@@ -1592,6 +1637,14 @@ XAutoLCTuner::analyze(Transaction &tr, const Snapshot &shot_emitter,
     }
     tr[ *this].resetToFirstStage();
     tr[ *this].timeSTMChanged = XTime::now();
+    //The step rests on derivatives a backlash can make several times too
+    //small (2026-12-04: 2886 deg. through f0), so the traces taken on the way
+    //are watched (watchMove()).  Only this step: a test or a scan has to cover
+    //its whole angle to mean anything, and a rollback goes where the tune has
+    //already been.  This trace, taken at rest, is where the step starts from.
+    tr[ *this].moveWatch.arm(
+        lctuner::readTrace(shot_na[ *na__].trace(), trace_len, trace_start, trace_dfreq, f0),
+        f0, shot_this[ *this].positionsSeen, Payload::TestDeltaMax);
 
     tr[ *m_status] = message;
     throw XSkippedRecordError(__FILE__, __LINE__);
@@ -1601,6 +1654,19 @@ XAutoLCTuner::visualize(const Snapshot &shot_this) {
     const shared_ptr<XMotorDriver> stm1__ = shot_this[ *stm1()];
     const shared_ptr<XMotorDriver> stm2__ = shot_this[ *stm2()];
     const shared_ptr<XMotorDriver> stms[] = {stm1__, stm2__};
+    if(shot_this[ *this].stopSTMs) {
+        //The watch over a Newton step says it has gone far enough (watchMove()).
+        //A stop also sets the STM's target to where it is, so nothing sends it
+        //on; the STMs the tune does not use are left alone.
+        const bool used[] = {shot_this[ *useSTM1()], shot_this[ *useSTM2()]};
+        for(int i: {0, 1}) {
+            auto stm = stms[i];
+            if(stm && used[i])
+                stm->iterate_commit([=](Transaction &tr){
+                    tr[ *stm->stopMotor()].touch();
+                });
+        }
+    }
     //Only after a success.  A failed or aborted tune leaves the RF relays on the
     //VNA path and the STMs energized on purpose: the user then finishes the
     //tuning by hand, and the frequency sweep waits for that.

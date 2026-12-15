@@ -18,6 +18,7 @@
 #include "motor.h"
 #include "networkanalyzer.h"
 #include "lctunersearch.h"
+#include "lctunerwatch.h"
 #include <vector>
 #include <array>
 #include <utility>
@@ -46,6 +47,9 @@ protected:
     //! usable.  Always throws, like every other stage of analyze().
     void scanContinue(Transaction &tr, const Snapshot &shot_this,
         const Snapshot &shot_others, const Snapshot &shot_na, double f0);
+    //! One record taken while a Newton step is under way: reads the trace
+    //! and decides whether the STMs are to stop (lctunerwatch.h).
+    void watchMove(Transaction &tr, const Snapshot &shot_na);
 	//! This function is called when a connected driver emit a signal
 	virtual void analyze(Transaction &tr, const Snapshot &shot_emitter,
 		const Snapshot &shot_others,
@@ -171,6 +175,12 @@ public:
         shared_ptr<const std::vector<std::pair<double, double>>> scanPoints;
         //! Analyses since smallestRLAtF0 last fell.  What "stuck" means.
         int noImprovement = 0;
+        //! The watch over a Newton step while the STMs turn (lctunerwatch.h).
+        //! Armed when the step goes out, disarmed once they are at rest.
+        lctuner::MoveWatch moveWatch;
+        //! This record's trace says the step has gone far enough: visualize()
+        //! stops the STMs.  Set again every record until they have stopped.
+        bool stopSTMs = false;
 		XTime started;
         int iterationCount;
         bool isTargetAbondoned;

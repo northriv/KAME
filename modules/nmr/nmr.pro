@@ -13,6 +13,7 @@ DEPENDPATH += $$OUT_PWD/../../kame
 HEADERS += \
     autolctuner.h \
     lctunersearch.h \
+    lctunerwatch.h \
     nmrfspectrum.h \
     nmrpulse.h \
     nmrrelax.h \
