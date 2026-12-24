@@ -37,13 +37,17 @@
 //! (D) A transaction changes the children of a node, releases the node and is
 //!     abandoned.  A bundle() of the parent that had begun earlier took the
 //!     packet left at the node for a node inserted again, and made it live.
+//! (E) A node is inserted online into a parent without children, and written to
+//!     in the same transaction; somebody else commits to the node before that
+//!     transaction does.  It succeeded all the same, and its write was lost:
+//!     the parent's packet, which commit() compares, was still the same one.
 //!
-//! All found on 2026-12-24 while the Lean model of insert() and release() was
+//! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
 //! written.  In the model with these four fixed, it is proved that no update is
 //! lost and that every Snapshot is the tree at one moment.  The model leaves out
-//! online insertion, which only the scenarios below cover.
+//! online insertion, which only the scenarios below cover; they found (E).
 //!
-//! (B)-(D) need another thread at one point inside the library.  Every
+//! (B)-(E) need another thread at one point inside the library.  Every
 //! allocation of the thread under test is such a point here: a scenario runs
 //! once for each of them, and at that allocation operator new runs the other
 //! thread from start to end.
@@ -128,13 +132,14 @@ struct Run {
     const char *name;
     long at;
     std::vector<Sp> nodes;
+    int variant = 0;
     bool ok = true;
     Sp node() {nodes.push_back(make()); return nodes.back();}
     void expect(const char *what, long got, long expected) {
         if(got == expected)
             return;
         if(ok)
-            fprintf(stderr, "FAIL %s, place %ld:", name, at);
+            fprintf(stderr, "FAIL %s (variant %d), place %ld:", name, variant, at);
         fprintf(stderr, " %s = %ld (%ld)", what, got, expected);
         ok = false;
     }
@@ -343,6 +348,114 @@ static void put_back_missing() {
         }
     }
 }
+//! (E)
+static void write_after_insert_online() {
+    // [root ->] parent [-> sibling]; added -> leaf comes from nowhere, or from another
+    // parent, and perhaps gets a new child online as well.
+    for(int variant = 0; variant < 16; ++variant) {
+        const bool from_above = variant & 1, has_sibling = variant & 2, was_elsewhere = variant & 4, nested = variant & 8;
+        for(int other = 0; other < 4; ++other) {
+            static const char *names[] = {"insert online and write, against a write to the node",
+                "insert online and write, against a write to its child",
+                "insert online and write, against a release of its child",
+                "insert online and write, against a write to the parent"};
+            sweep(names[other], [&](Run &run) {
+                run.variant = variant;
+                Sp root = run.node(), parent = run.node(), sibling = run.node(), elsewhere = run.node(),
+                    added = run.node(), leaf = run.node(), newer = run.node();
+                root->insert(parent);
+                if(has_sibling)
+                    parent->insert(sibling);
+                added->insert(leaf);
+                if(was_elsewhere) {
+                    elsewhere->insert(added);
+                    Snapshot( *elsewhere).size();
+                    elsewhere->release(added);
+                }
+                Snapshot( *root).size();
+                bool leaf_written = false;
+                run([&]{
+                    (from_above ? root : parent)->iterate_commit_if([&](Transaction &tr) -> bool {
+                        if( !parent->insert(tr, added, true))
+                            return false;
+                        tr[ *added].m_x += 1;
+                        leaf_written = listed(tr, added, leaf); //or released by the other.
+                        if(leaf_written)
+                            tr[ *leaf].m_x += 1;
+                        if(nested) {
+                            if( !added->insert(tr, newer, true))
+                                return false;
+                            tr[ *newer].m_x += 1;
+                            tr[ *added].m_x += 1;
+                        }
+                        return true;
+                    });
+                }, [&]{
+                    switch(other) {
+                    case 0: add(added, 100); break;
+                    case 1: add(leaf, 100); break;
+                    case 2:
+                        added->iterate_commit_if([&](Transaction &tr) -> bool {
+                            tr[ *leaf].m_x += 100;
+                            return added->release(tr, leaf); });
+                        break;
+                    case 3: add(parent, 100); break;
+                    }
+                });
+                bool left = s_fired && (other == 2);
+                run.expect_all("added", added, {root, parent}, (nested ? 2 : 1) + (s_fired && (other == 0) ? 100 : 0));
+                if(left) {
+                    run.expect("leaf from root", value(root, leaf), NOT_FOUND);
+                    run.expect("leaf", value(leaf, leaf), 100 + (leaf_written ? 1 : 0));
+                }
+                else
+                    run.expect_all("leaf", leaf, {root, parent, added}, 1 + (s_fired && (other == 1) ? 100 : 0));
+                if(nested)
+                    run.expect_all("newer", newer, {root, parent, added}, 1);
+                run.expect_all("parent", parent, {root}, s_fired && (other == 3) ? 100 : 0);
+            });
+        }
+    }
+}
+//! Two threads insert the same node, from the root and from the parent: once only.
+static void insert_online_twice() {
+    for(int variant = 0; variant < 16; ++variant) {
+        const bool from_above = variant & 1, has_sibling = variant & 2, other_online = variant & 4, has_leaf = variant & 8;
+        sweep("insert the same node twice", [&](Run &run) {
+            run.variant = variant;
+            Sp root = run.node(), parent = run.node(), sibling = run.node(), added = run.node(), leaf = run.node();
+            root->insert(parent);
+            if(has_sibling)
+                parent->insert(sibling);
+            if(has_leaf)
+                added->insert(leaf);
+            Snapshot( *root).size();
+            int inserted = 0;
+            long written = 0;
+            auto insert = [&](const Sp &top, bool online, long x) {
+                bool done = false, writes = false;
+                top->iterate_commit_if([&](Transaction &tr) -> bool {
+                    done = !listed(tr, parent, added);
+                    if(done && !parent->insert(tr, added, online))
+                        return false;
+                    writes = !done || online; //Not accessible yet if inserted offline.
+                    if(writes)
+                        tr[ *added].m_x += x;
+                    return true;
+                });
+                inserted += done;
+                written += writes ? x : 0;
+            };
+            run([&]{ insert(from_above ? root : parent, true, 1); },
+                [&]{ insert(from_above ? parent : root, other_online, 100); });
+            run.expect("inserted", inserted, 1);
+            run.expect("children", Snapshot( *parent).size(), has_sibling ? 2 : 1);
+            run.expect_all("added", added, {root, parent}, written);
+            if(has_leaf)
+                run.expect_all("leaf", leaf, {root, parent, added}, 0);
+        });
+    }
+}
 //! A node inserted online loses a child in the same transaction.
 static void release_below_node_inserted_online() {
     sweep("release below a node just inserted online", [](Run &run) {
@@ -392,7 +505,7 @@ static void move_and_write() {
 
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
-        abandoned_release, put_back_missing, release_below_node_inserted_online, move_and_write};
+        abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, release_below_node_inserted_online, move_and_write};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))

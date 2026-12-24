@@ -2248,11 +2248,12 @@ Node<XN>::snapshotForUnbundle(const local_shared_ptr<Linkage> &child_linkage,
             newwrapper);
         p = &newwrapper->packet();
     }
-    int size = ( *r.parent_packet)->size();
-    if(size) {
-        *p = make_local_shared<Packet>( **p);
+    //A new packet even if there is no child to be missing: a node being inserted
+    //online already names this one as its parent, which does not list it yet.
+    //commit() of the transaction that inserts it compares the packets.
+    *p = make_local_shared<Packet>( **p);
+    if(( *p)->size())
         ( *p)->m_missing = true;
-    }
 
     if((status == SnapshotStatus::NODE_MISSING) && (serial != SerialGenerator::SERIAL_NULL) &&
         (( !incoming_scope->hasPriority()) && (incoming_scope->m_bundle_serial == serial))) {
