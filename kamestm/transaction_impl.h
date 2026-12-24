@@ -1650,8 +1650,12 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
     eraseSerials(packet, tr.m_serial, tr);
 
     local_shared_ptr<Packet> newpacket(tr.m_packet);
-    tr.m_packet = tr.m_oldpacket;
-    tr.m_packet = make_local_shared<Packet>( *tr.m_packet);
+    tr.m_packet = make_local_shared<Packet>( *tr.m_oldpacket);
+    //Renews every packet from the root down to this node, not only the root's.
+    //\a var's linkage is about to hold the packet of this transaction, so another
+    //transaction on a node in between that has released \a var too must fail.
+    //Not found if this transaction has inserted this node: no matter.
+    reverseLookup(tr.m_packet, true, SerialGenerator::gen(), false, nullptr);
     if( !tr.m_packet->node().commit(tr)) {
         tr.m_oldpacket = make_local_shared<Packet>( *tr.m_oldpacket); //Following commitment should fail.
         tr.m_packet = newpacket;
@@ -1770,9 +1774,11 @@ Node<XN>::reverseLookupWithHint(local_shared_ptr<Linkage> &linkage,
         if(( *foundpacket)->subpackets()->m_serial != tr_serial) {
             *foundpacket = make_local_shared<Packet>( **foundpacket);
             ( *foundpacket)->subpackets().reset(new PacketList( *( *foundpacket)->subpackets()));
-            ( *foundpacket)->m_missing = ( *foundpacket)->m_missing || set_missing;
             ( *foundpacket)->subpackets()->m_serial = tr_serial;
         }
+        //Also when an earlier access of this transaction has copied the branch.
+        if(set_missing)
+            ( *foundpacket)->m_missing = true;
     }
     local_shared_ptr<Packet> &p(( *foundpacket)->subpackets()->at(ridx));
     if( !p || (p->node().m_link != linkage)) {
@@ -1801,8 +1807,9 @@ Node<XN>::forwardLookup(local_shared_ptr<Packet> &superpacket,
             superpacket = make_local_shared<Packet>( *superpacket);
             superpacket->subpackets().reset(new PacketList( *superpacket->subpackets()));
             superpacket->subpackets()->m_serial = tr_serial;
-            superpacket->m_missing = superpacket->m_missing || set_missing;
         }
+        if(set_missing)
+            superpacket->m_missing = true;
     }
     for(unsigned int i = 0; i < superpacket->subnodes()->size(); i++) {
         if(( *superpacket->subnodes())[i].get() == this) {
@@ -2212,8 +2219,13 @@ Node<XN>::snapshotForUnbundle(const local_shared_ptr<Linkage> &child_linkage,
     local_shared_ptr<Packet> *p(r.parent_packet);
     local_shared_ptr<PacketWrapper> newwrapper;
     if(r.is_root_level) {
-        newwrapper =
-            make_local_shared<PacketWrapper>( **r.parent_scope, (*r.parent_scope)->m_bundle_serial);
+        //A released node, perhaps inserted again, still names its former parent.
+        //It has to take its packet back: that parent may be in the middle of a
+        //bundle() with an older copy in the slot, and bundle_subpacket() trusts
+        //the slot of a child that names it.
+        newwrapper = ( *r.parent_scope)->hasPriority() ?
+            make_local_shared<PacketWrapper>( **r.parent_scope, (*r.parent_scope)->m_bundle_serial) :
+            make_local_shared<PacketWrapper>( (*r.parent_scope)->packet(), (*r.parent_scope)->m_bundle_serial);
     }
     else {
         assert(cas_infos->size());
@@ -2653,8 +2665,15 @@ Node<XN>::bundle_subpacket(ScopedNegotiateLinkage<XN> *supscope_super,
             }
             else {
                 if(subscope->packet()) {
-                    //Re-inserted.
-//					need_for_unbundle = true;
+                    //Re-inserted, or being released by a transaction that has not
+                    //been committed yet, whose packet nobody may take.  The latter
+                    //has renewed this node since supscope was read.  Only a missing
+                    //packet needs the check: it is about to be written to subnode by
+                    //the bundle() below, while the others go no farther than the CAS
+                    //on this node.
+                    if(subscope->packet()->missing() &&
+                        supscope_super && ( *supscope_super != *m_link))
+                        return BundledStatus::DISTURBED;
                 }
                 else
                     return BundledStatus::DISTURBED;

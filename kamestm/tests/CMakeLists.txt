@@ -225,6 +225,13 @@ set(kamestm_test_names
     # transaction_latency_bench is not — the numbers are the host's.
     latency_floor)
 
+# Replaces operator new, to let another thread cut in at every allocation of
+# the library.  On Windows the pool, which has one too, is compiled into each
+# test.
+if(NOT WIN32)
+    list(APPEND kamestm_test_names transaction_insert_release_test)
+endif()
+
 if(NOT KAMESTM_HAVE_LOCKFREE_64)
     list(REMOVE_ITEM kamestm_test_names
         ${kamestm_tests_need_prio} ${kamestm_tests_need_atomic64})
@@ -391,6 +398,12 @@ target_compile_options(transaction_reanchor_test PRIVATE -fno-access-control)
 # from a Snapshot copies before it writes, and a listener out of memory does
 # not run the closure of a committed transaction again.
 add_test(NAME transaction_once_test COMMAND transaction_once_test)
+
+# insert() and release() against a bundle() or a commit that another thread
+# runs in the middle of them: no update is lost, and nothing uncommitted shows.
+if(TARGET transaction_insert_release_test)
+    add_test(NAME transaction_insert_release_test COMMAND transaction_insert_release_test)
+endif()
 
 if(TARGET transaction_priv_pin_test)
     add_test(NAME transaction_priv_pin_test COMMAND transaction_priv_pin_test)

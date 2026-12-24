@@ -1,0 +1,407 @@
+/***************************************************************************
+        Copyright (C) 2002-2026 Kentaro Kitagawa
+                           kitag@issp.u-tokyo.ac.jp
+
+        This file is dual-licensed under your choice of EITHER:
+
+          * Apache License, Version 2.0
+            (http://www.apache.org/licenses/LICENSE-2.0, or see
+            LICENSE-APACHE-2.0 in this directory)
+
+        -- OR --
+
+          * GNU General Public License, version 2 of the License,
+            or (at your option) any later version
+            (http://www.gnu.org/licenses/old-licenses/gpl-2.0.html,
+            or see LICENSE-GPL-2.0 in this directory).
+
+        Pick whichever license suits your project.  Unless required
+        by applicable law or agreed to in writing, this file is
+        distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+        CONDITIONS OF ANY KIND, either express or implied
+***************************************************************************/
+//! Nodes that move while others look: insert(), release(), and a bundle() or a
+//! commit that another thread runs in the middle of them.
+//!
+//! (A) A transaction that has written to a node below its root and then inserts
+//!     into it must publish a root packet that is `missing`.  The branch had
+//!     been copied by the write, and only a branch copied by the insert() was
+//!     marked: the new node was a NodeNotFoundError from the root until the
+//!     next commit below it.
+//! (B) Two transactions, on a root and on a node below it, release the same
+//!     node: one fails, and leaves nothing behind.  The write of the winner was
+//!     lost, or that of the loser stayed.
+//! (C) A node is released and put back; while the parent is being bundled,
+//!     somebody writes below it.  The parent was published as complete with the
+//!     value before the write, for good, and ~Node() of the parent never ended.
+//! (D) A transaction changes the children of a node, releases the node and is
+//!     abandoned.  A bundle() of the parent that had begun earlier took the
+//!     packet left at the node for a node inserted again, and made it live.
+//!
+//! All found on 2026-12-24 while the Lean model of insert() and release() was
+//! written.  In the model with these four fixed, it is proved that no update is
+//! lost and that every Snapshot is the tree at one moment.  The model leaves out
+//! online insertion, which only the scenarios below cover.
+//!
+//! (B)-(D) need another thread at one point inside the library.  Every
+//! allocation of the thread under test is such a point here: a scenario runs
+//! once for each of them, and at that allocation operator new runs the other
+//! thread from start to end.
+
+#include "support_standalone.h"
+#include "transaction.h"
+#include "transaction_impl.h"
+#include "xthread.cpp"
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <new>
+#include <thread>
+#include <vector>
+
+static thread_local long stl_countdown = 0; //0: nobody cuts in.
+static std::function<void()> s_cut_in;
+static bool s_fired;
+static void maybe_cut_in() {
+    if(stl_countdown && !--stl_countdown) {
+        s_fired = true;
+        std::thread th([]{
+            //The thread under test does not move meanwhile: no use giving way to it.
+            Transactional::ScopedWaitBudget never_wait(0);
+            s_cut_in();
+        });
+        th.join();
+    }
+}
+void *operator new(std::size_t size) {
+    maybe_cut_in();
+    if(void *p = std::malloc(size ? size : 1))
+        return p;
+    throw std::bad_alloc();
+}
+void operator delete(void *p) noexcept {std::free(p);}
+void operator delete(void *p, std::size_t) noexcept {std::free(p);}
+
+class LongNode : public Transactional::Node<LongNode> {
+public:
+    struct Payload : public Transactional::Node<LongNode>::Payload {
+        long m_x = 0;
+    };
+};
+template class Transactional::Node<LongNode>;
+using Snapshot = Transactional::Snapshot<LongNode>;
+using Transaction = Transactional::Transaction<LongNode>;
+using Sp = shared_ptr<LongNode>;
+
+static int s_failures = 0;
+//! Nodes of a failed run.  ~Node() of an inconsistent tree might never end.
+static std::vector<Sp> s_leaked;
+
+static Sp make() {return Sp(LongNode::create<LongNode>());}
+static void add(const Sp &node, long x) {
+    node->iterate_commit([&](Transaction &tr){ tr[ *node].m_x += x; });
+}
+static bool listed(const Snapshot &shot, const Sp &root, const Sp &node) {
+    if(root == node)
+        return true;
+    for(int i = 0; i < shot.size(root); ++i)
+        if(listed(shot, shot.list(root)->at(i), node))
+            return true;
+    return false;
+}
+static constexpr long NOT_FOUND = -1;
+//! \a node as seen from \a root.
+static long value(const Sp &root, const Sp &node) {
+    Snapshot shot( *root);
+    if( !listed(shot, root, node))
+        return NOT_FOUND;
+    try {
+        return shot.at( *node).m_x;
+    }
+    catch (const LongNode::NodeNotFoundError &) {
+        return NOT_FOUND;
+    }
+}
+
+struct Run {
+    const char *name;
+    long at;
+    std::vector<Sp> nodes;
+    bool ok = true;
+    Sp node() {nodes.push_back(make()); return nodes.back();}
+    void expect(const char *what, long got, long expected) {
+        if(got == expected)
+            return;
+        if(ok)
+            fprintf(stderr, "FAIL %s, place %ld:", name, at);
+        fprintf(stderr, " %s = %ld (%ld)", what, got, expected);
+        ok = false;
+    }
+    //! The value of \a node, by itself and from each of \a roots.
+    void expect_all(const char *what, const Sp &node, std::initializer_list<Sp> roots, long expected) {
+        expect(what, value(node, node), expected);
+        for(auto &&root: roots)
+            expect(what, value(root, node), expected);
+    }
+    //! Runs \a f, and \a other at its allocation \a at.
+    template <class F>
+    void operator()(F &&f, std::function<void()> other) {
+        s_cut_in = std::move(other);
+        s_fired = false;
+        stl_countdown = at;
+        f();
+        stl_countdown = 0;
+    }
+    ~Run() {
+        if(ok)
+            return;
+        fprintf(stderr, "\n");
+        ++s_failures;
+        for(auto &&x: nodes)
+            s_leaked.push_back(x);
+    }
+};
+//! Runs \a scenario for every allocation at which the other thread can cut in,
+//! and once more without it.
+template <class F>
+static void sweep(const char *name, F &&scenario) {
+    long at = 1;
+    for(;; ++at) {
+        Run run{name, at};
+        scenario(run);
+        if( !s_fired)
+            break;
+    }
+    printf("%s: %ld places\n", name, at - 1);
+    if(at < 3) {
+        fprintf(stderr, "FAIL %s: the other thread hardly ever cut in\n", name);
+        ++s_failures;
+    }
+}
+
+//! (A)
+static void insert_after_write() {
+    static const char *names[] = {"insert", "write to the parent, insert", "read the parent, insert",
+        "write to the root, insert", "insert, write to the parent", "write to a sibling, insert"};
+    for(int depth = 1; depth <= 3; ++depth) {
+        for(int variant = 0; variant < 6; ++variant) {
+            Run run{names[variant], 0};
+            Sp root = run.node(), parent = root;
+            for(int i = 0; i < depth; ++i) {
+                Sp x = run.node();
+                parent->insert(x);
+                parent = x;
+            }
+            Sp sibling = run.node(), added = run.node();
+            parent->insert(sibling);
+            root->iterate_commit_if([&](Transaction &tr) -> bool {
+                if(variant == 1) tr[ *parent].m_x = 1;
+                if(variant == 2) {const Snapshot &shot(tr); if(shot[ *parent].m_x) return false;}
+                if(variant == 3) tr[ *root].m_x = 1;
+                if(variant == 5) tr[ *sibling].m_x = 1;
+                if( !parent->insert(tr, added))
+                    return false;
+                if(variant == 4) tr[ *parent].m_x = 1;
+                return true;
+            });
+            run.expect_all("added", added, {root, parent}, 0);
+            add(added, 1);
+            run.expect_all("added", added, {root, parent}, 1);
+        }
+    }
+}
+//! (B)
+static void release_twice() {
+    // root -> mid -> child.  0: only released, 1: also written to.
+    for(int writes = 0; writes < 4; ++writes) {
+        for(int order = 0; order < 2; ++order) {
+            sweep(order ? "release from the root, and from below" : "release from below, and from the root", [&](Run &run) {
+                Sp root = run.node(), mid = run.node(), child = run.node();
+                root->insert(mid);
+                mid->insert(child);
+                add(child, 1);
+                Snapshot( *root).size();
+                bool done[2] = {};
+                auto release = [&](int who) {
+                    Transaction tr(who ? *mid : *root);
+                    if( !listed(tr, mid, child))
+                        return; //The other has been faster.
+                    if(writes & (1 << who))
+                        tr[ *child].m_x = 5 + who;
+                    done[who] = mid->release(tr, child) && tr.commit();
+                };
+                run([&]{ release(order); }, [&]{ release( !order); });
+                run.expect("both released", done[0] && done[1], 0);
+                long expected = 1;
+                for(int who: {0, 1})
+                    if(done[who] && (writes & (1 << who)))
+                        expected = 5 + who;
+                bool released = done[0] || done[1];
+                run.expect("child", value(child, child), expected);
+                run.expect("child from mid", value(mid, child), released ? NOT_FOUND : expected);
+                run.expect("child from root", value(root, child), released ? NOT_FOUND : expected);
+            });
+        }
+    }
+}
+//! (B), both released before either is committed.
+static void release_twice_in_turn() {
+    for(int writes = 0; writes < 4; ++writes) {
+        for(int first = 0; first < 2; ++first) {
+            for(int first_commit = 0; first_commit < 2; ++first_commit) {
+                Run run{"two releases in turn", writes * 4 + first * 2 + first_commit};
+                Sp root = run.node(), mid = run.node(), child = run.node();
+                root->insert(mid);
+                mid->insert(child);
+                add(child, 1);
+                Snapshot( *root).size();
+                std::unique_ptr<Transaction> trs[2];
+                bool done[2];
+                for(int who: {first, 1 - first}) {
+                    trs[who].reset(new Transaction(who ? *mid : *root));
+                    if(writes & (1 << who))
+                        ( *trs[who])[ *child].m_x = 5 + who;
+                    done[who] = mid->release( *trs[who], child);
+                }
+                long expected = 1;
+                bool released = false;
+                for(int who: {first_commit, 1 - first_commit}) {
+                    done[who] = done[who] && trs[who]->commit();
+                    if(done[who] && (writes & (1 << who)))
+                        expected = 5 + who;
+                    released = released || done[who];
+                    //Nothing of a transaction that failed, or is still open.
+                    run.expect("child", value(child, child), expected);
+                    run.expect("child from mid", value(mid, child), released ? NOT_FOUND : expected);
+                }
+                run.expect("both released", done[0] && done[1], 0);
+                run.expect("child from root", value(root, child), released ? NOT_FOUND : expected);
+            }
+        }
+    }
+}
+//! (C)
+static void write_below_node_put_back() {
+    for(int online = 0; online < 2; ++online) {
+        sweep(online ? "write below a node put back online" : "write below a node put back", [&](Run &run) {
+            Sp parent = run.node(), moved = run.node(), leaf = run.node(),
+                sibling = run.node(), nephew = run.node();
+            parent->insert(moved);
+            moved->insert(leaf);
+            parent->insert(sibling);
+            sibling->insert(nephew);
+            add(leaf, 1);
+            Snapshot( *parent).size();
+            parent->release(moved);
+            // Ahead of the sibling, which has to be bundled after it.
+            parent->iterate_commit_if([&](Transaction &tr) -> bool {
+                return parent->insert(tr, moved, online) && parent->swap(tr, moved, sibling); });
+            add(nephew, 1);
+            run([&]{ Snapshot( *parent).size(); }, [&]{ add(leaf, 4); });
+            long expected = s_fired ? 5 : 1;
+            run.expect_all("leaf", leaf, {parent, moved}, expected);
+            parent->iterate_commit([&](Transaction &tr){ tr[ *leaf].m_x += 10; });
+            run.expect_all("leaf, after a commit on the parent", leaf, {parent, moved}, expected + 10);
+        });
+    }
+}
+//! (D)
+static void abandoned_release() {
+    sweep("abandoned release", [](Run &run) {
+        Sp parent = run.node(), child = run.node(), added = run.node();
+        parent->insert(child);
+        run([&]{ Snapshot( *parent).size(); }, [&]{
+            Transaction tr( *parent);
+            tr[ *child].m_x = 7;
+            if(child->insert(tr, added))
+                parent->release(tr, child);
+        }); //never committed.
+        run.expect_all("child", child, {parent}, 0);
+        run.expect("children", Snapshot( *child).size(), 0);
+        run.expect("added", value(parent, added), NOT_FOUND);
+    });
+}
+//! A released node whose packet is missing comes back, here or elsewhere.
+static void put_back_missing() {
+    for(int online = 0; online < 2; ++online) {
+        for(int elsewhere = 0; elsewhere < 2; ++elsewhere) {
+            sweep(online ? "put back online a node with a new child" : "put back a node with a new child", [&](Run &run) {
+                Sp parent = run.node(), other = run.node(), child = run.node(), added = run.node();
+                parent->insert(child);
+                parent->iterate_commit_if([&](Transaction &tr) -> bool {
+                    tr[ *child].m_x = 7;
+                    return child->insert(tr, added) && parent->release(tr, child); });
+                Sp to = elsewhere ? other : parent;
+                run([&]{
+                    to->iterate_commit_if([&](Transaction &tr) -> bool { return to->insert(tr, child, online); });
+                }, [&]{ add(added, 4); });
+                run.expect_all("added", added, {to, child}, s_fired ? 4 : 0);
+                run.expect_all("child", child, {to}, 7);
+                run.expect("child from the former parent", value(parent, child), elsewhere ? NOT_FOUND : 7);
+            });
+        }
+    }
+}
+//! A node inserted online loses a child in the same transaction.
+static void release_below_node_inserted_online() {
+    sweep("release below a node just inserted online", [](Run &run) {
+        Sp root = run.node(), parent = run.node(), added = run.node(), child = run.node();
+        root->insert(parent);
+        added->insert(child);
+        add(child, 1);
+        run([&]{
+            root->iterate_commit_if([&](Transaction &tr) -> bool {
+                if( !parent->insert(tr, added, true))
+                    return false;
+                tr[ *child].m_x += 10;
+                return added->release(tr, child); });
+        }, [&]{ add(child, 100); });
+        run.expect("child", value(child, child), s_fired ? 111 : 11);
+        run.expect_all("added", added, {root, parent}, 0);
+        run.expect("child from root", value(root, child), NOT_FOUND);
+    });
+}
+//! One thread moves a node, with its child, to another parent; one writes to the child.
+static void move_and_write() {
+    for(int who = 0; who < 2; ++who) {
+        sweep(who ? "write to a node that is moved" : "move a node that is written to", [&](Run &run) {
+            Sp root = run.node(), from = run.node(), to = run.node(), moved = run.node(), leaf = run.node();
+            root->insert(from);
+            root->insert(to);
+            from->insert(moved);
+            moved->insert(leaf);
+            Snapshot( *root).size();
+            auto move = [&]{
+                root->iterate_commit_if([&](Transaction &tr) -> bool {
+                    tr[ *leaf].m_x += 10;
+                    return from->release(tr, moved) && to->insert(tr, moved); });
+            };
+            auto write = [&]{ add(leaf, 1); };
+            if(who)
+                run(write, move);
+            else
+                run(move, write);
+            if( !s_fired)
+                who ? move() : write();
+            run.expect_all("leaf", leaf, {root, to, moved}, 11);
+            run.expect("leaf from the former parent", value(from, leaf), NOT_FOUND);
+        });
+    }
+}
+
+int main(int argc, char **argv) {
+    static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
+        abandoned_release, put_back_missing, release_below_node_inserted_online, move_and_write};
+    //An argument picks one of them.
+    for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
+        if((argc < 2) || (atoi(argv[1]) == i))
+            tests[i]();
+    if(s_failures) {
+        fprintf(stderr, "%d failure(s)\n", s_failures);
+        fflush(stderr);
+        std::_Exit(1); //s_leaked is not destructed.
+    }
+    printf("succeeded\n");
+    return 0;
+}
