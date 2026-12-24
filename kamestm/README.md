@@ -373,6 +373,26 @@ repository-level map of the specs themselves:
 
 C11 translations of each layer are verified with [GenMC](https://github.com/MPI-SWS/genmc) under the RC11 memory model: TLA+-derived tests (`tests/tlaplus/test_*.c`) and C++-derived protocol tests (`tests/cds_atomic_shared_ptr/`).
 
+## Limits
+
+**Threads per process: 65,535.**  Every thread that uses the STM takes a 16-bit
+id (`ProcessCounter`), and ids are never given back.  Do not start more threads
+than that in one run; reuse them (a pool) if the program would.  Counting on,
+the ids start again from 1, and then
+
+* a new thread can produce a transaction serial that an earlier thread with the
+  same id had used.  If a payload with that serial is still in the tree, the new
+  transaction takes it for its own copy and writes to it in place: the live
+  tree and the `Snapshot`s that share the payload change without a commit;
+* `isMainThread()` is true in the thread that gets id 1, the main thread's.
+
+Nothing detects this.  It has been seen only in a program written to show it.
+
+**A committed `Transaction` is finished.**  Do not write through `tr[node]`
+after `tr.commit()` returned true: the payload is the live one by then.  Start
+another `Transaction`; one made from the `Snapshot` that `iterate_commit()`
+returned is fine.
+
 ## Dependencies
 
 - C++17 toolchain — gcc 9+, clang 10+, **and MSVC (cl)**.  The standalone
@@ -476,6 +496,7 @@ cannot be manufactured deterministically through the public API:
 | `transaction_priv_strip_test` | white-box: `tag_as_contender`'s Rule 0 — HIGHEST strips a stuck foreign non-HIGHEST privilege stamp |
 | `transaction_priv_expiry_test` | white-box: the expiry rules on the negotiation predicates themselves, both agreeing consumers |
 | `transaction_priv_pin_test` | the behavioural net over the same fix: **no thread may ever be pinned for a watchdog-class stretch**, keeping a 2026-07-30 field crash (SIGABRT via the negotiation HANG watchdog) as a regression |
+| `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base |
 | `transaction_priority_mixed_test` | the deployment's role mix — HIGHEST acquisition, a budgeted NORMAL downstream, a main-thread UI doing snapshots + structural churn, SCRIPTING — under a stall watchdog (any thread stuck > 5 s = livelock = FAIL). `KAME_MIX_*` add an OS-scheduling arm (`SCHED_FIFO`, pinning from the affinity mask, SCHED_IDLE starvation; Linux, and `SKIPPED` when unprivileged), the cross-subtree `XSecondaryDriver` role, and the record-commit latency distribution with an optional deadline assertion |
 | `transaction_latency_bench` | the per-commit latency *tail* (not throughput) under four symmetric threads; not registered, because absolute latencies are machine-specific. Pure observation — it times `iterate_commit` from outside |

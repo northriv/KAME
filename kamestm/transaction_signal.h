@@ -28,6 +28,8 @@
 #include "atomic_smart_ptr.h"
 #include "fast_vector.h"  // Transactional::fast_vector — kamestm-local (was kamepoolalloc/allocator.h pre-decoupling)
 #include "xtime.h"
+#include <exception>
+#include <new>
 
 namespace Transactional {
 
@@ -397,6 +399,9 @@ void
 Talker<SS, Args...>::Message::talk(const SS &shot) {
     if( !listeners) return;
     Event_ event(std::tuple_cat(std::forward_as_tuple(shot), std::move(args)));
+    // One listener out of memory does not cost the others their event: the
+    // first std::bad_alloc is kept, and rethrown once everybody was served.
+    std::exception_ptr out_of_memory;
     //Writing deferred events to event pool.
     for(auto &&x: *listeners) {
         if(auto listener = x.lock()) {
@@ -404,37 +409,38 @@ Talker<SS, Args...>::Message::talk(const SS &shot) {
                 (std::find(listeners_unmarked->begin(), listeners_unmarked->end(), listener) != listeners_unmarked->end()))
                 continue;
             if(listener->flags() & Listener::FLAG_MAIN_THREAD_CALL) {
-                if(listener->flags() & Listener::FLAG_AVOID_DUP) {
-                    atomic_unique_ptr<Event_> newevent(new Event_(event) );
-                    newevent.swap(listener->event);
-                    if(newevent.get()) {
-                        // Keep old only if it is strictly newer than the new shot.
-                        // When serials are equal, prefer the new event (last-wins) to ensure
-                        // fresh event args (e.g. shot_of_list in ListChangeEvent) are delivered.
-                        if(newevent->isStrictlyNewerThan(shot)) {
-                            newevent.swap(listener->event);
-                            if( !newevent.get()) //in case older event has been already issued.
-                                BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
+                try {
+                    if(listener->flags() & Listener::FLAG_AVOID_DUP) {
+                        atomic_unique_ptr<Event_> newevent(new Event_(event) );
+                        newevent.swap(listener->event);
+                        if(newevent.get()) {
+                            // Keep old only if it is strictly newer than the new shot.
+                            // When serials are equal, prefer the new event (last-wins) to ensure
+                            // fresh event args (e.g. shot_of_list in ListChangeEvent) are delivered.
+                            if(newevent->isStrictlyNewerThan(shot)) {
+                                newevent.swap(listener->event);
+                                if( !newevent.get()) //in case older event has been already issued.
+                                    BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
+                                                new EventWrapperAvoidDup(listener)));
+                            }
+                        }
+                        else
+                            BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
                                             new EventWrapperAvoidDup(listener)));
-                        }
-                    }
-                    else
-                        BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
-                                        new EventWrapperAvoidDup(listener)));
-                }
-                else {
-                    if(isMainThread()) {
-                        try {
-                            ( *listener)(event);
-                        }
-                        catch (XKameError &e) {
-                            e.print();
-                        }
                     }
                     else {
-                        BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
-                                        new EventWrapperAllowDup(listener, event)));
+                        if(isMainThread())
+                            ( *listener)(event);
+                        else
+                            BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
+                                            new EventWrapperAllowDup(listener, event)));
                     }
+                }
+                catch (XKameError &e) {
+                    e.print();
+                }
+                catch (const std::bad_alloc &) {
+                    if( !out_of_memory) out_of_memory = std::current_exception();
                 }
             }
         }
@@ -452,9 +458,14 @@ Talker<SS, Args...>::Message::talk(const SS &shot) {
                 catch (XKameError &e) {
                     e.print();
                 }
+                catch (const std::bad_alloc &) {
+                    if( !out_of_memory) out_of_memory = std::current_exception();
+                }
             }
         }
     }
+    if(out_of_memory)
+        std::rethrow_exception(out_of_memory);
 }
 
 } //namespace Transactional

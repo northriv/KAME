@@ -2554,6 +2554,17 @@ public:
     //! \param[in] multi_nodal If false, the snapshot and following commitment are not aware of the contents of the child nodes.
     explicit Transaction(const Snapshot<XN> &x, bool multi_nodal = true) noexcept : Snapshot<XN>(x),
         m_oldpacket(m_packet), m_multi_nodal(multi_nodal) {
+        // A serial of our own.  operator[] takes a Payload (and reverseLookup()
+        // a PacketList) that carries our m_serial for a clone this transaction
+        // has made already, and writes to it in place.  The Snapshot returned
+        // by iterate_commit(), or handed to a listener, still has the serial of
+        // the transaction that made it, and so do the payloads that one
+        // committed: under an inherited serial the first write went straight to
+        // the live tree and to every Snapshot sharing it, and commit(), seeing
+        // no change of packet, reported success without a CAS.  gen() keeps the
+        // order of the Lamport clock: newer than \a x, hence newer than the
+        // PacketWrapper that \a x was read from.
+        m_serial = Node<XN>::SerialGenerator::gen(m_serial);
         m_started_time = Node<XN>::NegotiationCounter::now_us_tagged();
         // m_oneup bumped by its by-value member-init — no heap allocation.
     }
@@ -2776,8 +2787,18 @@ void Transaction<XN>::finalizeCommitment(Node<XN> &node) {
     // -- has nothing to demote around.
     if( !m_messages.empty()) {
         ScopedDemoteRealtime _no_realtime_in_listeners;
-        for(auto &&msg: m_messages)
-            msg->talk( *this);
+        for(auto &&msg: m_messages) {
+            // The commit is done and visible.  A std::bad_alloc that left here
+            // would reach iterate_commit()'s handler, which is meant for a
+            // failure BEFORE the commit and runs the closure again: the update
+            // was applied twice.  talk() has served the other listeners first.
+            try {
+                msg->talk( *this);
+            }
+            catch (const std::bad_alloc &e) {
+                Node<XN>::print_recoverable_error(e.what());
+            }
+        }
         m_messages.clear();
     }
 }
