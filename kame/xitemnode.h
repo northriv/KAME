@@ -113,7 +113,10 @@ public:
     };
 private:
     void onItemReleased(const Snapshot& /*shot*/, const XListNodeBase::Payload::ReleaseEvent &e) {
-        for(Snapshot shot( *this);;) {
+        for(;;) {
+            //taken anew for every try: once another commit has come in between,
+            //a transaction made from the old snapshot can never succeed.
+            Snapshot shot( *this);
             if(e.released != (shared_ptr<XNode>)shot[ *this])
                 break;
             Transaction tr(shot);
