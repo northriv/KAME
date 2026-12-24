@@ -130,10 +130,13 @@ public:
     //! The subnode \a var will be storaged in the list of shared_ptr<XN>, NodeList.
     //! \param[in] online_after_insertion If true, \a var can be accessed through \a tr (not appropriate for a shared object).
     //! \return True if succeeded.
+    //! \throw std::invalid_argument if \a var is already in the list of this node.
+    //!     Being a child of another node as well is fine.
     //! \sa release(), releaseAll(), swap().
     bool insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion = false);
     //! Adds a hard link to \a var.
     //! The subnode \a var will be storaged in the list of shared_ptr<XN>, NodeList.
+    //! \throw std::invalid_argument if \a var is already in the list of this node.
     //! \sa release(), releaseAll(), swap().
     void insert(const shared_ptr<XN> &var);
     //! Removes a hard link to \a var from the list, NodeList.

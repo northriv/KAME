@@ -67,6 +67,7 @@
 #include <functional>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -559,11 +560,70 @@ static void release_beside_hard_link() {
         }
     }
 }
+//! A node that is in the list already: insert() throws, and nothing has changed.
+//! It was an assertion; without it a Snapshot of the parent never ended.
+static void insert_listed_node() {
+    static const char *names[] = {"insert a listed node", "insert a listed node, catch it inside and commit",
+        "insert a new node twice in one transaction", "release and insert in one transaction", "insert a listed node below another parent"};
+    for(int variant = 0; variant < 8; ++variant) {
+        const bool from_above = variant & 1, online = variant & 2, bundled = variant & 4;
+        for(int what = 0; what < 5; ++what) {
+            Run run{names[what], 0};
+            run.variant = variant;
+            Sp top = run.node(), parent = run.node(), other = run.node(), child = run.node(), added = run.node();
+            top->insert(parent);
+            top->insert(other);
+            parent->insert(child);
+            add(child, 1);
+            if(bundled)
+                Snapshot( *top).size();
+            bool caught = false;
+            auto insert = [&](Transaction &tr, const Sp &to, const Sp &node) -> bool {
+                try {
+                    return to->insert(tr, node, online);
+                }
+                catch(const std::invalid_argument &) {
+                    caught = true;
+                    if(what == 1)
+                        return true;
+                    throw;
+                }
+            };
+            bool committed = false;
+            try {
+                (from_above || (what == 4) ? top : parent)->iterate_commit_if([&](Transaction &tr) -> bool {
+                    caught = false;
+                    tr[ *parent].m_x = 1;
+                    switch(what) {
+                    case 0: case 1: return insert(tr, parent, child);
+                    case 2: return insert(tr, parent, added) && insert(tr, parent, added);
+                    case 3: return parent->release(tr, child) && insert(tr, parent, child);
+                    default: return insert(tr, other, child);
+                    }
+                });
+                committed = true;
+            }
+            catch(const std::invalid_argument &) {
+            }
+            run.expect("caught", caught, what < 3);
+            run.expect("committed", committed, what && (what != 2));
+            run.expect("children", Snapshot( *parent).size(), 1);
+            run.expect_all("parent", parent, {top}, committed ? 1 : 0);
+            run.expect("child of the other parent", value(other, child), (what == 4) ? 1 : NOT_FOUND);
+            add(child, 1);
+            run.expect_all("child", child, {top, parent}, 2);
+            run.expect("added", value(top, added), NOT_FOUND);
+            parent->release(child);
+            run.expect("children, after a release", Snapshot( *parent).size(), 0);
+            run.expect("child from top", value(top, child), (what == 4) ? 2 : NOT_FOUND);
+        }
+    }
+}
 
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
         abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, release_below_node_inserted_online, move_and_write,
-        release_beside_hard_link};
+        release_beside_hard_link, insert_listed_node};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))

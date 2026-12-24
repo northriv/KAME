@@ -1436,6 +1436,9 @@ bool
 Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion) {
     ScopedLookupMemoInvalidate<XN> _memo_guard(tr);
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
+    //Two slots for the same linkage could never be bundled: a Snapshot would not end.
+    if(packet->size() && (std::find(packet->subnodes()->begin(), packet->subnodes()->end(), var) != packet->subnodes()->end()))
+        throw std::invalid_argument("insert(): the node is already in the list of this parent.");
     packet->subpackets() = packet->size() ? make_local_shared<PacketList>( *packet->subpackets()) : make_local_shared<PacketList>(SerialGenerator::gen());
     packet->subpackets()->m_serial = tr.m_serial;
     packet->m_missing = true;
@@ -1445,7 +1448,6 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
 //        packet->subnodes()->reserve(4);
 //    }
     packet->subpackets()->resize(packet->size() + 1);
-    assert(std::find(packet->subnodes()->begin(), packet->subnodes()->end(), var) == packet->subnodes()->end());
     packet->subnodes()->resize(packet->subpackets()->size());
     packet->subnodes()->back() = var;
 
