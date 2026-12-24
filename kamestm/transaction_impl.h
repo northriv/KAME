@@ -1630,6 +1630,9 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
         packet->m_missing = false;
     }
     else {
+        //The packet of another child, or of a node below it, may have been below
+        //\a var (hard link), or be that of \a var (null in the other's list).
+        packet->m_missing = true;
 //        if(packet->subpackets()->capacity() - packet->subpackets()->size() > 8) {
 //            packet->subpackets()->shrink_to_fit();
 //            packet->subnodes()->shrink_to_fit();

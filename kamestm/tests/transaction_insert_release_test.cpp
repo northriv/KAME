@@ -41,11 +41,17 @@
 //!     in the same transaction; somebody else commits to the node before that
 //!     transaction does.  It succeeded all the same, and its write was lost:
 //!     the parent's packet, which commit() compares, was still the same one.
+//! (F) A child is released from above its parent, and another child of the same
+//!     parent, a hard link, has its packet below the released one.  The parent
+//!     was still taken for complete: its other child was a NodeNotFoundError
+//!     from the parent, and a Snapshot from above never ended.
 //!
 //! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
 //! written.  In the model with these four fixed, it is proved that no update is
 //! lost and that every Snapshot is the tree at one moment.  The model leaves out
 //! online insertion, which only the scenarios below cover; they found (E).
+//! (F) was found on 2026-12-25 while the model of hard links was written, which
+//! has it fixed; one thread is enough for it.
 //!
 //! (B)-(E) need another thread at one point inside the library.  Every
 //! allocation of the thread under test is such a point here: a scenario runs
@@ -502,10 +508,62 @@ static void move_and_write() {
         });
     }
 }
+//! (F)
+static void release_beside_hard_link() {
+    // top -> parent -> child [-> between] -> shared, and parent -> shared.
+    static const char *names[] = {"release beside a hard link, against a write to it",
+        "release beside a hard link, against a Snapshot of the parent",
+        "release beside a hard link, against a write to its other parent"};
+    for(int variant = 0; variant < 128; ++variant) {
+        const bool shared_first = variant & 1, has_between = variant & 2, from_above = variant & 4, writes = variant & 8,
+            look_at_parent = variant & 16, look_at_top = variant & 32, release_shared = variant & 64;
+        for(int other = 0; other < 3; ++other) {
+            sweep(names[other], [&](Run &run) {
+                run.variant = variant;
+                Sp top = run.node(), parent = run.node(), child = run.node(), between = run.node(), shared = run.node();
+                (has_between ? between : child)->insert(shared);
+                if(has_between)
+                    child->insert(between);
+                for(bool x: {shared_first, !shared_first})
+                    parent->insert(x ? shared : child);
+                top->insert(parent);
+                if(look_at_top)
+                    Snapshot( *top).size();
+                if(look_at_parent)
+                    Snapshot( *parent).size();
+                run([&]{
+                    (from_above ? top : parent)->iterate_commit_if([&](Transaction &tr) -> bool {
+                        if(writes)
+                            tr[ *shared].m_x += 1;
+                        return parent->release(tr, release_shared ? shared : child); });
+                }, [&]{
+                    switch(other) {
+                    case 0: add(shared, 100); break;
+                    case 1: Snapshot( *parent).size(); break;
+                    case 2: add(has_between ? between : child, 100); break;
+                    }
+                });
+                long expected = (writes ? 1 : 0) + (s_fired && (other == 0) ? 100 : 0);
+                for(int i = 0; i < 2; ++i) {
+                    run.expect_all("shared", shared, {parent, child}, expected);
+                    if( !run.ok)
+                        return; //A Snapshot of top might never end.
+                    run.expect_all("shared", shared, {top}, expected);
+                    add(shared, 1000);
+                    expected += 1000;
+                }
+                run.expect("children", Snapshot( *parent).size(), 1);
+                run.expect("child from the parent", value(parent, child) != NOT_FOUND, release_shared);
+                run.expect("child from top", value(top, child) != NOT_FOUND, release_shared);
+            });
+        }
+    }
+}
 
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
-        abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, release_below_node_inserted_online, move_and_write};
+        abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, release_below_node_inserted_online, move_and_write,
+        release_beside_hard_link};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))
