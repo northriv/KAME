@@ -1,0 +1,67 @@
+import KameDag.Model
+/-!
+# The specification: what happens if the transactions run one at a time
+
+There is no shared memory here and there are no threads.  The theorems (`KameDag/Theorems.lean`) say that
+what `Model.lean` does is the same as this.
+-/
+namespace KameDag
+
+/-- The payload of each node, and the children (`kid p c`: `c` is a child of `p`). -/
+structure World (n : Nat) (α : Type) where
+  val : Fin n → α
+  kid : Fin n → Fin n → Bool
+
+variable {n : Nat} {α : Type}
+
+/-- `l` is a path from `x`, going from parent to child. -/
+def World.path (w : World n α) : Fin n → List (Fin n) → Prop
+  | _, [] => True
+  | x, c :: l => w.kid x c = true ∧ w.path c l
+
+/-- `d` is in the subtree of `x` (`x` itself is). -/
+def World.below (w : World n α) (x d : Fin n) : Prop := ∃ l, w.path x l ∧ dest x l = d
+
+open Classical in
+/-- The values seen from `x`; `none` outside its subtree. -/
+noncomputable def World.view (w : World n α) (x : Fin n) : Fin n → Option α :=
+  fun d => if w.below x d then some (w.val d) else none
+
+/-- The result of one change.  `x` is the root of the transaction. -/
+def Op.apply (x : Fin n) (op : Op n) (kid : Fin n → Fin n → Bool) : Fin n → Fin n → Bool :=
+  let p := dest x op.path
+  match op.act with
+  | .insert c => upd kid p (upd (kid p) c true)
+  | .release c => upd kid p (upd (kid p) c false)
+  | .swap => kid
+
+/-- The result of the changes, done in order. -/
+def applyOps (x : Fin n) : List (Op n) → (Fin n → Fin n → Bool) → Fin n → Fin n → Bool
+  | [], kid => kid
+  | op :: ops, kid => applyOps x ops (op.apply x kid)
+
+open Classical in
+/-- The result of one transaction. -/
+noncomputable def World.apply (w : World n α) : Tx n α → World n α
+  | .tree x f ops =>
+      { val := fun d => if w.below x d then f (w.view x) d else w.val d
+        kid := applyOps x ops w.kid }
+  | .single x f => { w with val := upd w.val x (f (w.val x)) }
+
+/-! ## A whole run -/
+
+/-- The result of running the successful commits one at a time, in the order they happened, starting from `w`.
+`es` has the latest first. -/
+noncomputable def replay {k : Nat} (w : World n α) : List (Fin k × Event n α) → World n α
+  | [] => w
+  | (_, .commit tx) :: es => (replay w es).apply tx
+  | _ :: es => replay w es
+
+/-- The packet `q` shows the world `w`.  For a `Transaction`: every value seen from the root of `tx` is that of
+`w`, and so are the children of every node that has a packet in `q`.  For a `SingleTransaction`: the value of
+that node is that of `w`. -/
+def Shows (w : World n α) : Tx n α → Packet n α → Prop
+  | .tree x _ _, q => q.view x = w.view x ∧ ∀ l r, q.get l = some r → r.kid = w.kid (dest x l)
+  | .single x _, q => q.val = w.val x
+
+end KameDag

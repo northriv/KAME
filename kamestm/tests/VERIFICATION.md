@@ -2,7 +2,7 @@
 
 ## Overview
 
-Three complementary verification approaches covering the full stack.
+Four complementary verification approaches covering the full stack.
 
 - **Layer 0 (informal)**: C11 RC11 memory model — verified by GenMC.
 - **Layer 1 (TLA+)**: `atomic_shared_ptr` tagged-pointer primitive **and**
@@ -12,12 +12,15 @@ Three complementary verification approaches covering the full stack.
 - **Layer 2 (TLA+)**: 2/3-level bundle/unbundle with LL-free negotiate,
   plus hard-link topologies (sibling parents and root-with-intermediate
   self-collision).
+- **Layer 2 (Lean 4)**: a proof for any number of threads and any shape,
+  hard links and `insert()`/`release()` included.  Safety only.
 
 | Layer | Tool | Target | What it verifies |
 |---|---|---|---|
 | 0 (informal) | GenMC v0.17 (RC11) | `atomic_shared_ptr` | `memory_order_relaxed` / `acq_rel` safety under weak memory |
 | 1 (TLA+) | TLC | `atomic_shared_ptr` | Tagged-pointer protocol + drain release + scoped_atomic_view RAII (TagHeld + CAS set + dtor). Safety only — no liveness (livelock-free is a Layer 2 property) |
 | 2 (TLA+) | TLC | 2/3-level bundle/unbundle | Multi-phase CAS + LL-free priority for Parent→Children / Grand→Parent→Children; recursive inner bundle; static + dynamic; **safety + liveness** |
+| 2 (Lean 4) | Lean 4.37.1 | bundle/unbundle, commit, `insert()`, `release()` | No update lost, consistent snapshots, for any number of threads, nodes and parents. **Safety only** (§5c) |
 ---
 
 ## 1. GenMC: `atomic_shared_ptr` Memory Model Verification
@@ -1081,6 +1084,38 @@ on them:
   or freelist is inherited by whoever adopts the chunk — and an `X ⊆ bits` invariant
   family cannot detect a failure to *clear* at all, which is why `BitsAccounted` and
   `NoLostEntries` are in the spec.
+
+## 5c. Lean 4: Layer 2 for any number of threads and any shape
+
+**Directory:** `tests/lean/` — start from its [README](lean/README.md).
+
+TLC goes through every state of a fixed number of threads on a fixed tree.
+This proof has no such limits: any number of threads, nodes and transactions,
+any number of parents for each node, and `insert()`, `release()` and `swap()`
+as the program runs.  It shows that
+
+- the values and the children of all nodes are always the result of running the
+  successful commits one at a time, in order,
+- every snapshot shows one moment after its transaction started,
+- a transaction commits at most once.
+
+It does not cover liveness, negotiation, weak memory (§1), online insertion
+(`insert(tr, node, true)`), or the C++ program itself: the model is a separate
+text written from `transaction_impl.h`, as the TLA+ specs are.  The README sets
+it beside the C++ for a person to check.
+
+The model is KAME from 7cf0a4c6f on.  Writing it turned up defects in
+`insert()` and `release()` that the specs of §3–§5 do not show, as they
+leave those details out.  `transaction_insert_release_test` reproduces them
+on the earlier versions.
+
+```bash
+cd tests/lean
+lake build      # checks the proof; needs Lean 4.37.1 and no libraries
+./compare.sh    # counts the states of 21 small configurations with Lean and with TLC
+```
+
+---
 
 ## 6. Runtime Stress Tests (C++)
 

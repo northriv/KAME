@@ -1,0 +1,10 @@
+name = "KameDag"
+version = "0.1.0"
+defaultTargets = ["KameDag", "exploreDag"]
+
+[[lean_lib]]
+name = "KameDag"
+
+[[lean_exe]]
+name = "exploreDag"
+root = "ExploreDag"
