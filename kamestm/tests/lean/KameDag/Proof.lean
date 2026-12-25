@@ -177,8 +177,8 @@ theorem step_other {pc pc' : Pc n α} {ch e} (hp : PcInv t m g pc) (h : step m p
     cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;> cases h <;>
       first | exact ⟨hist_edit, trivial⟩ | exact ⟨trivial, trivial⟩
   | commit tx old next goal =>
-    cases tx <;> cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
-      first | exact hcm h | (cases h; exact ⟨trivial, trivial⟩)
+    cases tx <;> cases ch <;> cases goal <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
+      first | exact hcm h | (cases h; first | exact ⟨trivial, trivial⟩ | exact ⟨hist_edit, trivial⟩)
   | gather tx j =>
     cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;> cases h <;>
       first | exact ⟨hist_edit, trivial⟩ | exact ⟨hist_gathered, trivial⟩ | exact ⟨trivial, trivial⟩
@@ -350,11 +350,12 @@ theorem step_tx {m m' : Mem n α} {pc pc' : Pc n α} {ch e} (h : step m pc ch = 
   | idle => cases ch <;> simp only [step, reduceCtorEq] at h; cases h; exact .inl ⟨_, rfl, rfl⟩
   | crashed => cases ch <;> simp only [step, reduceCtorEq] at h
   | commit tx old next goal =>
-    cases tx <;> cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
+    cases tx <;> cases ch <;> cases goal <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
       first
       | exact hcom rfl h
       | (cases h; exact .inr ⟨_, rfl, .inr rfl, nofun, fun tx' h => by cases h <;> exact ⟨rfl, rfl⟩⟩)
       | (cases h; exact stay rfl (.inl rfl) nofun nofun)
+      | (cases h; exact stay rfl tx_edit nofun nofun)
   | check why up es todo =>
     cases ch <;> simp only [step, reduceCtorEq] at h
     · (repeat' split at h) <;>

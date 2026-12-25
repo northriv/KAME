@@ -13,14 +13,14 @@ Four complementary verification approaches covering the full stack.
   plus hard-link topologies (sibling parents and root-with-intermediate
   self-collision).
 - **Layer 2 (Lean 4)**: a proof for any number of threads and any shape,
-  hard links and `insert()`/`release()` included.  Safety only.
+  hard links and `insert()`/`release()` included.  Safety and liveness.
 
 | Layer | Tool | Target | What it verifies |
 |---|---|---|---|
 | 0 (informal) | GenMC v0.17 (RC11) | `atomic_shared_ptr` | `memory_order_relaxed` / `acq_rel` safety under weak memory |
 | 1 (TLA+) | TLC | `atomic_shared_ptr` | Tagged-pointer protocol + drain release + scoped_atomic_view RAII (TagHeld + CAS set + dtor). Safety only — no liveness (livelock-free is a Layer 2 property) |
 | 2 (TLA+) | TLC | 2/3-level bundle/unbundle | Multi-phase CAS + LL-free priority for Parent→Children / Grand→Parent→Children; recursive inner bundle; static + dynamic; **safety + liveness** |
-| 2 (Lean 4) | Lean 4.37.1 | bundle/unbundle, commit, `insert()`, `release()` | No update lost, consistent snapshots, for any number of threads, nodes and parents. **Safety only** (§5c) |
+| 2 (Lean 4) | Lean 4.37.1 | bundle/unbundle, commit, `insert()`, `release()` | No update lost, consistent snapshots, every transaction ends, for any number of threads, nodes and parents; **safety + liveness**, given one long-run rule of the negotiation (§5c) |
 ---
 
 ## 1. GenMC: `atomic_shared_ptr` Memory Model Verification
@@ -1097,23 +1097,28 @@ and `swap()` as the program runs.  It shows that
 - the values and the children of all nodes are always the result of running the
   successful commits one at a time, in order,
 - every snapshot shows one moment after its transaction started,
-- a transaction commits at most once.
+- a transaction commits at most once,
+- a transaction writes only to its own copies,
+- every transaction ends, with a commit or an exception: if its thread is left
+  alone, wherever the others have stopped, and also if the others go on.  The
+  latter takes one rule of the negotiation for granted: in the long run, the
+  others stop writing to the nodes that the oldest transaction needs.
 
 `KameDag/Paper.lean` there has the invariants of Layer 2 (§3–§5) for the same
 model; the README says which two of them need another form with several parents.
 
-It does not cover liveness, negotiation, weak memory (§1), or the C++ program itself: the model is a separate
-text written from `transaction_impl.h`, as the TLA+ specs are.  The README sets
-it beside the C++ for a person to check.
+It does not cover the negotiation, weak memory (§1), or the C++ program itself:
+the models are separate texts written from `transaction_impl.h`, as the TLA+ specs
+are.  The README sets them beside the C++ for a person to check.
 
-The model is KAME from 28262837b on.  Writing it turned up defects in
+The models are KAME from 253903f72 on.  Writing them turned up defects in
 `insert()` and `release()` that the specs of §3–§5 do not show, as they
 leave those details out.  `transaction_insert_release_test` reproduces them
 on the earlier versions.
 
 ```bash
 cd tests/lean
-lake build      # checks the proof; needs Lean 4.37.1 and no libraries
+lake build      # checks the proofs; needs Lean 4.37.1 and no libraries
 ./compare.sh    # counts the states of 38 small configurations with Lean and with TLC
 ```
 

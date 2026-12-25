@@ -229,6 +229,13 @@ theorem commit_ok [DecidableEq α] (hm : MemInv m g w) {x f total} {old next : P
 
 variable [DecidableEq α]
 
+theorem job_edit {tx : Tx n α} {j : Job n α} (hj : JobInv m g tx j) : PcInv t m g (edit tx j.old j.new j.ops) := by
+  cases tx with
+  | single => exact hj.elim
+  | tree x f total =>
+    obtain ⟨hs, ⟨done, R, A, h1, h2, h3, h4, _⟩, _⟩ := hj
+    exact edit_inv hs ⟨done, R, A, h1, h2, h3, h4⟩
+
 theorem fine_commit (hm : MemInv m g w) {tx : Tx n α} {old next goal}
     (hp : PcInv t m g (.commit tx old next goal)) : ∀ ch, Fine t m g w (step m (.commit tx old next goal) ch) := by
   have climb : ∀ {p keep}, (m.link tx.node).content = .ref p keep →
@@ -237,7 +244,7 @@ theorem fine_commit (hm : MemInv m g w) {tx : Tx n α} {old next goal}
   intro ch
   cases tx with
   | tree x f total =>
-    cases ch <;> try exact fine_none
+    cases ch <;> try (cases goal <;> first | exact fine_none | exact fine_same hm (job_edit hp.2.2.2) rfl) -- also the step without a commit
     · simp only [step]
       split
       · rename_i q hq
@@ -246,9 +253,9 @@ theorem fine_commit (hm : MemInv m g w) {tx : Tx n α} {old next goal}
           exact commit_ok hm hp (.own hq) (det_own hq)
         · exact fine_same hm trivial rfl
       · rename_i h; exact climb h
-    · exact fine_same hm trivial rfl
+    · cases goal <;> exact fine_same hm trivial rfl
   | single x f =>
-    cases ch <;> try exact fine_none
+    cases ch <;> try (cases goal <;> exact fine_none)
     · simp only [step]
       split
       · rename_i q hq
@@ -345,13 +352,6 @@ theorem gathered_inv {tx : Tx n α} {j : Job n α} {w' q} (hj : JobInv m g tx j)
     cases tx with
     | single => trivial
     | tree x f total => exact ⟨hj.1, rfl, rfl, hj, hno, h⟩
-
-theorem job_edit {tx : Tx n α} {j : Job n α} (hj : JobInv m g tx j) : PcInv t m g (edit tx j.old j.new j.ops) := by
-  cases tx with
-  | single => exact hj.elim
-  | tree x f total =>
-    obtain ⟨hs, ⟨done, R, A, h1, h2, h3, h4, _⟩, _⟩ := hj
-    exact edit_inv hs ⟨done, R, A, h1, h2, h3, h4⟩
 
 theorem fine_gather (hm : MemInv m g w) {tx : Tx n α} {j : Job n α} (hp : PcInv t m g (.gather tx j)) :
     ∀ ch, Fine t m g w (step m (.gather tx j) ch) := by

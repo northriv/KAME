@@ -294,6 +294,9 @@ Commit(t) ==
                 ELSE w.q = l.old /\ Finish(t, x, l.new, l.then)
           \/ /\ ~w.own /\ Same
              /\ Goto(t, "climb", [why |-> [k |-> "commit"] @@ l, todo |-> <<[x |-> x, w |-> w]>>])
+          \* online, and the child is already in this tree: no commit, as insert() does
+          \/ /\ ~Single(t) /\ l.then # None /\ DOMAIN l.then = {"job"} /\ Same
+             /\ LET j == l.then.job IN Set(t, Edit(Cur(t)[3], x, j.old, j.new, j.ops))
           \/ Idle(t) /\ Same
 
 (* ---- up from a node whose value is with its parent, and back ---- *)

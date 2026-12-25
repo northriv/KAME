@@ -1,6 +1,6 @@
 name = "KameDag"
 version = "0.1.0"
-defaultTargets = ["KameDag", "exploreDag"]
+defaultTargets = ["KameDag", "exploreDag", "KameOwn", "KameLive"]
 
 [[lean_lib]]
 name = "KameDag"
@@ -8,3 +8,9 @@ name = "KameDag"
 [[lean_exe]]
 name = "exploreDag"
 root = "ExploreDag"
+
+[[lean_lib]]
+name = "KameOwn"
+
+[[lean_lib]]
+name = "KameLive"

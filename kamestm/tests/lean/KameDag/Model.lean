@@ -1,7 +1,7 @@
 /-!
 # KAME's STM: nodes with any number of parents (hard links), in a tree that changes as it runs
 
-`kamestm/transaction_impl.h` of KAME, as of 28262837b, with one access to shared memory as one step:
+`kamestm/transaction_impl.h` of KAME, as of 253903f72, with one access to shared memory as one step:
 no other thread comes in within a step.  One node may be a child of any number of nodes.  Its packet is
 then in the slot of one of them, and the others have null in theirs.
 
@@ -11,7 +11,7 @@ then in the slot of one of them, and the others have null in theirs.
 The defects of earlier versions are not in the model; the comments say "before ..." where they were.  Of those
 in the table of `README.md`, KAME 8be9434a5 fixed A to D, 7cf0a4c6f F (`Packet.drop`), and 28262837b G to M,
 which are about online insertion, `insert(tr, c, true)`.  The model also has the steps that 544e55526 changed
-to make a snapshot end (N).
+to make a snapshot end (N), and tells what a transaction has inserted online as 253903f72 does (S).
 `README.md` also lists what the model leaves out or simplifies.
 -/
 namespace KameDag
@@ -439,7 +439,8 @@ def Act.isOnline (c : Fin n) : Act n α → Bool
   | _ => false
 
 /-- With the changes `rest` still to do, has this transaction already inserted `c` online at the end of `path`?
-The C++ keeps a list of them (`m_inserted_online`). -/
+The C++ keeps a list of them (`m_inserted_online`).  Before 253903f72 it went by the serial of the wrapper of `c`,
+and could take a packet that another transaction had left there for one that it had inserted itself. -/
 def Tx.placed : Tx n α → List (Op n α) → List (Fin n) → Fin n → Bool
   | .tree _ _ ops, rest, path, c =>
       (ops.take (ops.length - rest.length)).any fun op => op.act.isOnline c && decide (op.path = path)
@@ -723,6 +724,9 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
 
   /- ### `Node::commit` -/
 
+  -- The child to insert online is in this transaction already: no commit in the middle either, and the slot stays
+  -- null, as with an ordinary `insert()`.
+  | .commit (.tree x f ops) _ _ (.online j), .collide => some (m, edit (.tree x f ops) j.old j.new j.ops, .silent)
   | .commit (.tree x f ops) old next goal, .ok =>
       match (m.link x).content with
       | .own q =>

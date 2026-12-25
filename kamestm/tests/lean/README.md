@@ -1,31 +1,41 @@
 # A Lean proof of bundle, unbundle, commit, `insert()` and `release()`
 
-`KameDag/` is a model of the STM in Lean 4, written from `kamestm/transaction_impl.h`, and a proof
-about it.  The proof has no limit on
+Three models of the STM in Lean 4, written from `kamestm/transaction_impl.h`, with proofs about them:
+
+- `KameDag/`: no update is lost, and every snapshot is consistent (safety),
+- `KameLive/`: every transaction ends, with a commit or an exception (liveness),
+- `KameOwn/`: a transaction writes only to its own copies.
+
+The proofs have no limit on
 
 - the number of threads, nodes and transactions,
 - the shape: a node may have any number of parents (hard links), and `insert()` (online too),
   `release()` and `swap()` change the shape as the program runs,
 - what a transaction writes: any function of what it reads.
 
-It covers safety only, and the model, not the C++ program.  TLC, on the specs in
-[`../tlaplus/`](../tlaplus), checks finite cases in full, and there also that transactions
-finish; this proof has the first without the limits, and not the second.
+They are about the models, not the C++ program.  TLC, on the specs in [`../tlaplus/`](../tlaplus), checks
+finite cases in full.  Those specs include the negotiation; here one rule about it is taken for granted
+instead (theorem 12).
 
-**It describes KAME from 28262837b on.**  Earlier versions have the defects listed in section 4.
+**They describe KAME from 253903f72 on.**  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
 
-Lean checks the proof.  What it cannot check is
+Lean checks the proofs.  What it cannot check is
 
-1. whether the rules of the model are what the C++ does, and
+1. whether the rules of the models are what the C++ does, and
 2. whether the theorems say what we want to know.
 
-That is for a person to do, and this file is meant to help.  Read `KameDag/Model.lean` (about 830
-lines) beside the C++, then `KameDag/Spec.lean` (70 lines), then the statements in
-`KameDag/Theorems.lean` and, for the invariants of the paper, `KameDag/Paper.lean`.  The other files are
-the proof; there is no need to read them.
+That is for a person to do, and this file is meant to help.
 
-## 1. The model
+| | Beside the C++ | Then | The rest is the proof |
+|---|---|---|---|
+| Safety | `KameDag/Model.lean` (850 lines) | `KameDag/Spec.lean` (70 lines), the statements in `KameDag/Theorems.lean`, and in `KameDag/Paper.lean` for the invariants of the paper | 5,000 lines |
+| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (150 lines), and the statements in `KameLive/Theorems.lean` | 10,200 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
+| Own copies | `Act` in `KameOwn/Model.lean` (85 lines) | the statements in `KameOwn/Theorems.lean`, and the last one in `KameDag/Own.lean` | 1,700 lines |
+
+There is no need to read the proofs.
+
+## 1. The model for safety
 
 One access to shared memory is one step.  Between two steps, other threads may take any number.  A
 CAS may fail even if nothing has changed.
@@ -56,12 +66,12 @@ CAS may fail even if nothing has changed.
 | `release()` (1) | Change the thread's own copy, and read the wrapper of the child | `Node::release` | `edit`, `release` |
 | `release()` (2) | A commit of the *old* contents in a new packet, so that others who have read the old one fail | the `commit(tr)` in `Node::release` | `commit` with `unload` |
 | `release()` (3) | A CAS leaves the last packet in the child's own wrapper | the last CAS of `Node::release` | `unload` |
-| `release()` of a node inserted online by the same transaction | If its wrapper is as the insertion left it, the node is only taken off the list.  If the transaction has changed the node: an exception.  If another thread has taken it: failure | `inserted_online` in `Node::release` | `release`, `Content.left` |
+| `release()` of a node inserted online by the same transaction | If its wrapper is as the insertion left it, the node is only taken off the list.  If the transaction has changed the node: an exception.  If another thread has taken it: failure | `inserted_online`, `m_inserted_online` in `Node::release` | `release`, `Tx.placed`, `Content.left` |
 | Online insertion (1) | Add a null slot to the thread's own copy, and commit the *old* contents in a new packet | the first `renewRoot` in `Node::insert` | `edit`, `commit` with `online` |
 | Online insertion (2) | Collect the latest packet of the child: take it out of another parent, bundle it if it is `missing` | `bundle_subpacket(0, …)` | `gather`, `climb`, `enter` |
 | Online insertion (3) | Commit the old contents in a new packet once more | the second `renewRoot` | `commit` with `attach` |
 | Online insertion (4) | A CAS makes the child's wrapper name the parent, with the packet collected left in it.  The slot gets the same packet, and the transaction goes on reading and writing | the last CAS of `Node::insert` | `attach`, `write` |
-| Online insertion, not collected | The slot stays null, as with an ordinary `insert()`, if the child is in the transaction already or was released by it | `is_in_transaction` in `Node::insert` | `gather`, `Tx.placed` |
+| Online insertion, not collected | The slot stays null, as with an ordinary `insert()`, if the child is in the transaction already or was released by it.  There is no commit in the middle then | `is_in_transaction` in `Node::insert` | `commit` with `collide`, `gather`, `Tx.placed` |
 
 Three things to look at closely:
 
@@ -70,10 +80,12 @@ Three things to look at closely:
 - Between step (3) of `release()` and the last commit, both the child's wrapper and the parent have a
   packet of the child.  The parent's is the latest.  If the last commit fails, nothing was released.
 - Between step (4) of an online insertion and the last commit, the child's wrapper names a parent that does not
-  list the child.  Whoever takes the child out of there must give the parent a new packet all the same.  Otherwise
-  the last commit would not notice (H and M in section 4).
+  list the child.  Whoever takes the child out of there must give the parent a new packet all the same.
+  Otherwise the last commit would not notice (H and M in section 4).
 
 ## 2. The theorems
+
+### Safety (`KameDag`)
 
 `Spec.lean` says what the transactions do when they run one at a time, with no shared memory and no
 threads.  The theorems compare the model with that.  They have no hypotheses.
@@ -87,7 +99,7 @@ threads.  The theorems compare the model with that.  They have no hypotheses.
    having been started.
 4. `never_crashed`: no null slot is used as a packet.
 5. `can_step`: every thread always has a next step that does not wait for another.  Failing and trying
-   again counts as a step, so this is not progress.
+   again counts as a step, so this is not progress; `KameLive` is about that.
 
 `Paper.lean` states the invariants of Layer 2 in the [paper](https://arxiv.org/abs/2608.12024) for this model:
 
@@ -102,33 +114,117 @@ threads.  The theorems compare the model with that.  They have no hypotheses.
 | `MissingPropagation` (`NoMissingHole`) | `missingPropagation` | **With one parent each only.**  `missing_inside` is the form for several |
 | `HardlinkExclusive` | `hardlinkExclusive`, `hardlinkExclusive_inside` | **Among packets that are not `missing` only** |
 
-The last two do not hold word for word when nodes have several parents, neither in the model nor in the C++.  Both
-cases are harmless.  With R → A → C and R → C, the packet of A inside a complete one of R may be `missing`: what it
-lacks is elsewhere in R.  And a parent that is `missing` may still have an old packet, which is not used.
+The last two do not hold word for word when nodes have several parents, neither in the model nor in the C++.
+Both cases are harmless.  With R → A → C and R → C, the packet of A inside a complete one of R may be `missing`:
+what it lacks is elsewhere in R.  And a parent that is `missing` may still have an old packet, which is not
+used.
 
-**Not said:** that a transaction succeeds some day, how long anything takes, or that the C++ program is
-correct.
+### Every transaction ends (`KameLive`)
 
-## 3. Where the model and the C++ differ
+`KameDag` allows whatever can be done at each step, which includes trying again for ever.  Here `choose` is the
+step that the C++ takes.  The other threads still do anything that `KameDag` allows.
 
-The model allows more than the C++ does.  This is harmless, as the theorems then cover more:
+Theorems 6 to 9 and 13 are about a thread `t` that is left alone.  The others may have stopped anywhere, also in
+the middle of `bundle()`, `unbundle()` or a commit.
+
+6. `snapshot_ends`: a thread that begins an attempt gets its `Snapshot` after a finite number of steps.
+7. `commit_ends`: if the transaction does not change the shape, it goes on to a successful commit.  `can_commit`
+   says so in terms of `KameDag` alone.
+8. `snapshot_ends_mid`: like 6, from anywhere on the way to the `Snapshot`.
+9. `any_ends_mid`: an attempt of any transaction ends, from anywhere: with a commit, with the commit lost, or
+   with an exception.
+
+Theorems 10 to 12 are about other threads that go on for ever.
+
+10. `snapshot_or_fought`: if `t` never gets its `Snapshot`, there is a node that `t` looks at again and again,
+    and that other threads write to again and again.
+11. `ends_or_fought`: the same if a transaction of `t`, of any kind, never ends.
+12. `all_end`: **in the long run, all transactions end**, with a commit or an exception, and those that do not
+    change the shape always with a commit (`plain_commits`).  This takes one rule of the negotiation for granted
+    (`Yields`): if all transactions older than that of `t` have ended and that of `t` does not, the others some
+    day stop writing to the nodes that `t` looks at again and again.  How often they go first until then does
+    not matter.
+13. `again_ends`: any transaction that a thread alone repeats ends after a finite number of steps, with a commit
+    or an exception, whatever `release()`s and online insertions it has.  It does not lose for ever.
+
+An exception (`Threw`) means that the transaction cannot go on because of what it does itself, however often it
+is tried: a path that leads nowhere, inserting a node twice into one parent, releasing a node that it has
+inserted online and changed, and so on.  A commit lost to another thread does not count as one.
+
+Hypotheses: the shape has no cycle; the C++ lists every child; and a CAS does not fail if the wrapper is the
+expected one.  In 11 to 13, the transaction does not try to insert online its own root or a node above it
+(`Sound`); the C++ throws an exception for that, which the model does not have.  In 10 to 12, `t` moves again
+and again, and the order of the children stays the same.  6 and 7 also need that the next serial is not in use
+yet; for the others this is proved.
+
+### A transaction writes only to its own copies (`KameOwn`)
+
+In the other two models a packet is a value, and a write makes a new one.  The C++ writes in place to what the
+same transaction has copied before, and tells such a copy only by its `m_serial`.  In this model the objects
+(`Packet`, `PacketList`, `Payload`) have addresses.
+
+14. `seen_fixed`: what can be reached from shared memory, or from the snapshot of another thread, never changes.
+15. `others_fixed`: nor do the unfinished packets of other transactions.
+16. `serial_private`: what can be reached from the `m_packet` of a transaction and has its serial is not visible
+    to anybody else.
+17. `written_once`: an object written to in place is at one place only in `m_packet`, so that one write does not
+    change two places.
+18. `KameDag.gathered_free` (`KameDag/Own.lean`): nothing in the child collected for an online insertion was
+    written by the transaction itself.
+
+The rule for online insertion (`fill`) has the condition that nothing in the child has the serial of the
+transaction.  That is theorem 18, with `α` read as a value together with the serials on it.  A person has to
+check that the two fit together.
+
+These are all the places where the C++ writes in place:
+
+| C++ | What is written to | `Act` |
+|---|---|---|
+| `reverseLookupWithHint`, `forwardLookup` | The packets on the path; copied first if the list has another serial | `touch`, `missing`, `down` |
+| `reverseLookup` | The packet found; copied first if the payload has another serial | `copy`, `same` |
+| `Transaction::operator[]` | The payload; copied first if it has another serial | `clone`, `write` |
+| `insert()`, `release()`, `swap()` | The list, which is always copied first | `edit` |
+| `release()` | `missing` of the root | `root` |
+| `insert()`, online | The slot for the child collected | `fill` |
+| `commit()` of a `SingleTransaction` | The packet, which gets the present list | `adopt` |
+| `bundle()`, `unbundle()`, commits in the middle | Only what they have just made, whatever the serial | `make` |
+
+**Not said by any of the three:** how long anything takes, or that the C++ program is correct.
+
+## 3. Where the models and the C++ differ
+
+`KameDag` allows more than the C++ does.  This is harmless, as the theorems on safety then cover more:
 
 - There is no negotiation (priority, waiting).  Waiting only narrows the order of the steps.
 - Where the C++ reads shared memory again to choose between going on and starting over, the model
   allows both.  Children are handled in any order.
 - The C++ recognizes a collision by `m_bundle_serial`.  In the model a thread may see one whenever the
   child is in another parent.
-- Packets are compared by contents, not by pointer.  Where `release()` or an online insertion depends on
-  a packet being a new one, the model puts a mark on it (`stamp`).
+- Packets are compared by contents, not by pointer.  Where `release()` or an online insertion depends on a
+  packet being a new one, the model puts a mark on it (`stamp`).  One case is left where the C++ throws an
+  exception and the model goes on: releasing a node inserted online whose contents were changed and changed
+  back.
 
 Taken for granted.  If one of these fails, the theorems do not apply:
 
 - All threads see the changes to shared memory in the same order.  Weak memory is what the
   [GenMC tests](../VERIFICATION.md) are for.
 - A wrapper's address is not used again while a thread still holds the wrapper (`atomic_shared_ptr`).
-- A transaction writes only to its own copies.  The C++ decides by a serial number whether a payload is a
-  copy already; [Limits](../../README.md#limits) says when that goes wrong.
-- A transaction that has committed is not run again.
+- No two attempts have the same serial.  [Limits](../../README.md#limits) says when that goes wrong.
+- A transaction that has committed is not run again, nor written to.
+- A `Transaction` that has begun to write is not copied into a `Snapshot` by value.  The two would share the
+  copies that it goes on writing to.  Nothing in KAME does so.
+- For theorem 12, the rule `Yields`.  It was not proved for the C++, but tried with KAME c18e9dd35:
+  - With the tag of an old transaction on a node, and 2 or 4 threads that keep starting new ones, there was at
+    most one write to that node later than 0.02 s after the tag, in 80 runs of 0.1 s.  A tag can be lost in a
+    race; it was in 1 of 80 other runs, where it was set only once.  A transaction sets it again whenever it
+    tries again.
+  - With 1 or 3 threads that keep committing to a node in the middle, a thread took 30 million snapshots of the
+    node below in 10 s.  The slowest took 25 ms.
+  - **An exception:** if the node in the middle is replaced every time just before the snapshot checks it again,
+    the snapshot did not end in the 10 s of the trial.  `walkUpChainImpl` does not tag a node that it finds
+    changed on the way.  This needs another thread that comes in at exactly that moment every time, and was not
+    seen without arranging it.
 
 Left out:
 
@@ -149,7 +245,6 @@ All of them are fixed.  `transaction_insert_release_test` reproduces each on the
 | D | A transaction changes the children of a node and releases that node, and a `bundle()` of the parent reads it before the commit | Something not committed is seen by others | 8be9434a5 |
 | E | An online insertion into a node without children, followed by a write to the new node, while another thread writes to it | The commit succeeds, and the write is lost | b9628d700 |
 | F | A transaction from above releases a child `C` whose sibling `E` is also a child of `C` | `E` is not found from the parent, and a snapshot from above never ends | 7cf0a4c6f |
-
 | G | Another thread has already inserted the same node into the same parent, and it has been bundled | `insert(tr, node, true)` never returns | 28262837b |
 | H | Two transactions insert one node online into two parents, and write to it | Both commits succeed, and the first write is lost | 28262837b |
 | I | A node is inserted online, written to, and released in the same transaction, which is then abandoned | Something not committed is seen by others | 28262837b |
@@ -157,45 +252,56 @@ All of them are fixed.  `transaction_insert_release_test` reproduces each on the
 | K | One transaction inserts one node online into two parents, and writes to it after each | One of the two writes is lost.  One thread is enough | 28262837b |
 | L | A node is inserted online, its child is written to and released, and another thread has released that child too.  The transaction is abandoned | Something not committed stays | 28262837b |
 | M | A transaction inserts a node online and writes to it, and another thread takes a snapshot of that node, or writes to it, at the moment of the commit | The commit succeeds, and the write is lost | 28262837b |
+| S | B inserts `a` online, and its `bundle()` renews the wrapper of a child `c` of `a`.  Another transaction, which has written to `c`, has done the commit in the middle of `release()` of `c`, but not yet the CAS after it.  B releases `c` at that moment | Something not committed is seen by others | 253903f72 |
 
-The model has all of them fixed.  All need an `insert()` or a `release()`; a tree whose shape stays the same never
-had them.  G to M need more: a node inserted online that is in use elsewhere already, or one that is released in the
-same transaction.  KAME itself inserts nodes online that it has just created, and none of the seven was seen there.
+The models have all of them fixed.  All need an `insert()` or a `release()`; a tree whose shape stays the same
+never had them.  G to M and S need more: a node inserted online that is in use elsewhere already, or one that is
+released in the same transaction.  KAME itself inserts nodes online that it has just created, and none of the
+eight was seen there.  S is in 28262837b and later versions only: it came with the fix of G to M.
 
-One more defect was found by random trees, not by the proof, which says nothing about a snapshot ending:
+Three more are about snapshots and commits that never succeed.  No value is wrong.  Random trees showed N, and the work on
+`KameLive` O and R:
 
 | | When | What happened | Fixed in |
 |---|---|---|---|
 | N | Some trees where nodes with several parents are below each other, such as 0-2, 3-4, 0-4, 1-4, 0-3, 2-4 in this order.  One thread and ordinary `insert()` are enough | A snapshot of node 0 never ends | 544e55526 |
+| O | A thread is in the middle of a snapshot from above a node `c` with three parents.  Another thread releases `c` from one of them, inserts that parent somewhere else, takes a snapshot there, and releases it again | The snapshot never ends, even if the other thread does nothing more | c18e9dd35 |
+| R | A transaction inserts a node online, releases another, and inserts a parent of the first online, such as 2 into 0, 3 from 0, 1 into 0 with 1-2 and 0-3 | Its commit fails however often it is tried.  One thread is enough.  In 28262837b and later versions only | 253903f72 |
 
-What is left of it: under ThreadSanitizer, with 3 to 6 threads on 12 to 16 nodes with most of the possible links, 2 of
-144 runs stood still for more than 3 seconds.  None of the runs without it did.
+KAME does not do what R needs either.
+
+What is left: under ThreadSanitizer, with 3 to 6 threads on 12 to 16 nodes with most of the possible links, 2 of
+144 runs stood still for more than 3 seconds.  None of the runs without it did.  Probably two threads keep
+taking a shared node from each other.
 
 Some limitations are no defects, but good to know:
 
-- Suppose `C` is a child of `P1` and `P2`, and its packet is in `P1`.  After `P1->release(tr, C)`, `tr[*C]` throws
-  `NodeNotFoundError` in the same transaction, although `C` is still a child of `P2`.  The values after the commit
-  are right.
-- A node that a transaction has released cannot be accessed in it even if inserted again online, until the commit.
-- A node that a transaction has inserted online and changed, or one below it, can be released only after the commit
-  (`std::invalid_argument`).
+- Suppose `C` is a child of `P1` and `P2`, and its packet is in `P1`.  After `P1->release(tr, C)`, `tr[*C]`
+  throws `NodeNotFoundError` in the same transaction, although `C` is still a child of `P2`.  The values after
+  the commit are right.
+- A node that a transaction has released cannot be accessed in it even if inserted again online, until the
+  commit.
+- A node that a transaction has inserted online and changed, or any node below it, can be released only after
+  the commit (`std::invalid_argument`).
 
-## 5. Guarding against mistakes in the model
+## 5. Guarding against mistakes in the models
 
 **A second model.**  `tla/BUDag.tla` has the same rules in TLA+, written separately.  `compare.sh` counts
 every reachable state of 38 small configurations with TLC and with Lean's own `step`.  The number of states
-and the depth agree in all of them (up to 78,951 states), with no violation.  This says that the two models
+and the depth agree in all of them (up to 83,101 states), with no violation.  This says that the two models
 are the same, not that they are the same as the C++.
 
-**Broken rules.**  49 variants of the model were made, each with one rule broken.
+**Broken rules.**  49 variants of `KameDag` were made, each with one rule broken.  (This was before two rules
+were added: that Phase 3 only checks a null slot if the child has its tag already, and that an online insertion
+of a node that is in the transaction makes no commit in the middle.)
 
-- For 39, the proof fails and the search finds a violation.  Going back to one of A to F, H, I, L or M, and leaving
-  out the check of Phase 4, are among them.
+- For 39, the proof fails and the search finds a violation.  Going back to one of A to F, H, I, L or M, and
+  leaving out the check of Phase 4, are among them.
 - For 3, the proof still holds and the search finds nothing: the entry CAS not checking the wrapper, `release()`
   not checking at the start that the child is in the parent, and an inner `bundle()` allowed to finish
   `missing` always.
-- For 7, the proof fails but the search finds nothing.  Whether these are harmless, or need a larger case to show,
-  is not known.
+- For 7, the proof fails but the search finds nothing.  Whether these are harmless, or need a larger case to
+  show, is not known.
   - Not using the packet left with a node that was inserted again.
   - Going on in Phase 3 although the child of a null slot has changed.
   - Leaving out the first commit in the middle of an online insertion.
@@ -207,7 +313,21 @@ are the same, not that they are the same as the C++.
 The search checks only that values and children change as the commits say, and that no null slot is used.
 Theorem 2 rests on the proof alone.
 
-**A second checker.**  `nanoda`, a checker for Lean proofs written separately from Lean, accepts the proof with
+**Liveness.**  The programs for this are not in this repository.
+
+- One thread did 18,000 random sequences of operations in the model and in the C++, with `release()` and online
+  insertions.  The number of times around the loops of `bundle()`, the number of attempts, how each ended and
+  the values read were the same in 17,963.  The other 37 are the case of section 3 where the C++ throws an
+  exception and the model goes on.  Both end.
+- The other threads were stopped anywhere, and one went on alone, about 470,000 times.  It always ended, after
+  at most 4 attempts.  For 41 larger ones there is no result, as the model takes too long to compute.
+- 22 variants, each with one definition or rule changed: the proof fails for all of them.
+
+**Own copies.**  Random steps of `Act`, about 530,000 runs, violate none of 14 to 17.  With one rule changed,
+such as writing without looking at the serial or using a serial twice, 12 of 13 variants do.  The one that does
+not only keeps a packet that is not used any more.
+
+**A second checker.**  `nanoda`, a checker for Lean proofs written separately from Lean, accepts the proofs with
 the same three axioms.
 
 ## 6. Running it
@@ -218,13 +338,13 @@ Lean 4.37.1 is enough; no libraries are used.  In this directory:
 lake build
 ```
 
-This checks the proof and prints the axioms each theorem uses.  `propext`, `Classical.choice` and
-`Quot.sound` are the standard ones of Lean.  `sorryAx` would mean a hole.
+This checks the proofs, in a few minutes, and prints the axioms each theorem uses.  `propext`,
+`Classical.choice` and `Quot.sound` are the standard ones of Lean.  `sorryAx` would mean a hole.
 
 ```bash
 ./compare.sh
 ```
 
-This compares the search with TLC.  It needs Java, and uses `../tlaplus/tla2tools.jar`.  To count one
-configuration, run for example `.lake/build/bin/exploreDag -,0,0,12 t1 t2`; the top of `ExploreDag.lean`
+This compares the search for `KameDag` with TLC.  It needs Java, and uses `../tlaplus/tla2tools.jar`.  To count
+one configuration, run for example `.lake/build/bin/exploreDag -,0,0,12 t1 t2`; the top of `ExploreDag.lean`
 explains the arguments.  `-v` before them prints the steps to the first violation, if there is one.

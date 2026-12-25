@@ -217,7 +217,7 @@ theorem step_keep {m m' : Mem n α} {pc pc' : Pc n α} {ch e} (h : step m pc ch 
         first | (cases h; done) | (cases h; first | exact ha | exact w ha nofun)
   | commit tx old next goal =>
     left
-    cases tx <;> cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
+    cases tx <;> cases ch <;> cases goal <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
       first | exact hcom h | (cases h; first | exact ha | exact w ha nofun)
   | unbundle why es me =>
     left
