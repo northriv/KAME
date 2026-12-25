@@ -46,14 +46,31 @@
 //!     was still taken for complete: its other child was a NodeNotFoundError
 //!     from the parent, and a Snapshot from above never ended.
 //!
-//! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
-//! written.  In the model with these four fixed, it is proved that no update is
-//! lost and that every Snapshot is the tree at one moment.  The model leaves out
-//! online insertion, which only the scenarios below cover; they found (E).
-//! (F) was found on 2026-12-25 while the model of hard links was written, which
-//! has it fixed; one thread is enough for it.
 //!
-//! (B)-(E) need another thread at one point inside the library.  Every
+//! The others are about online insertion of a node that is in use elsewhere:
+//! (G) Another thread has already inserted the node into the same parent: insert()
+//!     never returned.
+//! (H) Two transactions insert the node into two parents.  Both succeeded, and the
+//!     write of one was lost.
+//! (I) A transaction inserts the node, writes to it and releases it: others saw the
+//!     write before the commit, and also if there was none.  Now an exception.
+//!     Without a write, the node is just taken out of the list again.
+//! (J) A transaction releases a node, changes its children, puts it back online, and
+//!     is abandoned: an assertion failed, and with NDEBUG the change stayed.
+//! (K) One transaction inserts the node into two parents: it had two packets in it,
+//!     and one of two writes was lost.
+//! (L) As (I), for a child of the node inserted.  Always an exception.
+//! (M) While a transaction inserts the node, somebody commits to the node by itself.
+//!     Both succeeded, and the write of the latter was lost.
+//!
+//! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
+//! written, (E) by the scenarios below, (F) on 2026-12-25 with the model of hard
+//! links, and (G)-(M) on the same day with that of online insertion.  In the model
+//! with all of them fixed (tests/lean), it is proved that no update is lost and that
+//! every Snapshot is the tree at one moment.  For (F), (I), (K) and (L), one thread
+//! is enough.
+//!
+//! The others need another thread at one point inside the library.  Every
 //! allocation of the thread under test is such a point here: a scenario runs
 //! once for each of them, and at that allocation operator new runs the other
 //! thread from start to end.
@@ -463,24 +480,369 @@ static void insert_online_twice() {
         });
     }
 }
-//! A node inserted online loses a child in the same transaction.
-static void release_below_node_inserted_online() {
-    sweep("release below a node just inserted online", [](Run &run) {
-        Sp root = run.node(), parent = run.node(), added = run.node(), child = run.node();
+//! Runs \a f in another thread, which does not wait for this one.
+template <class F>
+static void aside(F &&f) {
+    std::thread th([&]{
+        Transactional::ScopedWaitBudget never_wait(0);
+        f();
+    });
+    th.join();
+}
+//! A transaction on \a top that has inserted \a node online into \a parent.
+static std::unique_ptr<Transaction> inserted_online(const Sp &top, const Sp &parent, const Sp &node) {
+    for(;;) {
+        std::unique_ptr<Transaction> tr(new Transaction( *top));
+        if(parent->insert( *tr, node, true))
+            return tr;
+    }
+}
+//! (G) Another thread has inserted the node here.
+static void insert_online_too_late() {
+    for(int variant = 0; variant < 8; ++variant) {
+        const bool from_above = variant & 1, other_online = variant & 2, bundled = variant & 4;
+        Run run{"insert online a node already inserted here", 0};
+        run.variant = variant;
+        Sp root = run.node(), parent = run.node(), added = run.node();
+        root->insert(parent);
+        Snapshot( *root).size();
+        {
+            Transaction tr(from_above ? *root : *parent);
+            aside([&]{
+                parent->iterate_commit_if([&](Transaction &tr) -> bool { return parent->insert(tr, added, other_online); });
+                if(bundled)
+                    Snapshot( *root).size();
+            });
+            run.expect("inserted", parent->insert(tr, added, true) && tr.commit(), false);
+        }
+        add(added, 1);
+        run.expect("children", Snapshot( *parent).size(), 1);
+        run.expect_all("added", added, {root, parent}, 1);
+    }
+}
+//! (H) Two transactions insert one node online into two parents.
+static void insert_online_into_two_parents() {
+    for(int variant = 0; variant < 32; ++variant) {
+        const bool look = variant & 1, has_sibling = variant & 2, reverse = variant & 4, from_above = variant & 8, has_leaf = variant & 16;
+        Run run{"two transactions insert one node online", 0};
+        run.variant = variant;
+        Sp root = run.node(), a = run.node(), b = run.node(), added = run.node(), leaf = run.node();
+        root->insert(a);
+        root->insert(b);
+        if(has_sibling) {
+            a->insert(run.node());
+            b->insert(run.node());
+        }
+        if(has_leaf)
+            added->insert(leaf);
+        Snapshot( *root).size();
+        long sum = 0;
+        auto insert = [&](Transaction &tr, const Sp &parent, long x) -> bool {
+            if( !parent->insert(tr, added, true))
+                return false;
+            tr[ *added].m_x += x;
+            return true;
+        };
+        {
+            Transaction tr1( *b);
+            bool ok1 = insert(tr1, b, 100);
+            if(look)
+                aside([&]{ Snapshot( *root).size(); });
+            Transaction tr2(from_above ? *root : *a);
+            bool ok2 = insert(tr2, a, 1);
+            for(int i = 0; i < 2; ++i) {
+                if((i == 1) == reverse)
+                    sum += (ok1 && tr1.commit()) ? 100 : 0;
+                else
+                    sum += (ok2 && tr2.commit()) ? 1 : 0;
+            }
+        }
+        run.expect("added", value(added, added), sum);
+        //Once more, alone.
+        if(sum < 100) {b->iterate_commit_if([&](Transaction &tr) -> bool { return insert(tr, b, 100); }); sum += 100;}
+        if(sum % 100 == 0) {
+            (from_above ? root : a)->iterate_commit_if([&](Transaction &tr) -> bool { return insert(tr, a, 1); });
+            sum += 1;
+        }
+        run.expect_all("added", added, {root, a, b}, 101);
+        if(has_leaf)
+            run.expect_all("leaf", leaf, {root, a, b, added}, 0);
+    }
+}
+//! (I, L) What a transaction has inserted online and changed, it can release only after the commitment.
+static void release_node_inserted_online() {
+    for(int variant = 0; variant < 32; ++variant) {
+        const bool from_above = variant & 1, has_sibling = variant & 2, below = variant & 4, commits = variant & 8, was_elsewhere = variant & 16;
+        Run run{"release a node just inserted online", 0};
+        run.variant = variant;
+        Sp root = run.node(), parent = run.node(), added = run.node(), child = run.node(), elsewhere = run.node();
         root->insert(parent);
         added->insert(child);
-        add(child, 1);
-        run([&]{
-            root->iterate_commit_if([&](Transaction &tr) -> bool {
-                if( !parent->insert(tr, added, true))
-                    return false;
-                tr[ *child].m_x += 10;
-                return added->release(tr, child); });
-        }, [&]{ add(child, 100); });
-        run.expect("child", value(child, child), s_fired ? 111 : 11);
+        if(has_sibling)
+            parent->insert(run.node());
+        if(was_elsewhere) {
+            elsewhere->insert(added);
+            Snapshot( *elsewhere).size();
+        }
+        Snapshot( *root).size();
+        const Sp &from = below ? added : parent, &released = below ? child : added;
+        bool thrown = false;
+        {
+            auto transaction = inserted_online(from_above ? root : parent, parent, added);
+            Transaction &tr( *transaction);
+            tr[ *added].m_x = 10;
+            tr[ *child].m_x = 10;
+            try {
+                from->release(tr, released);
+            }
+            catch (const std::invalid_argument &) {
+                thrown = true;
+            }
+            aside([&]{
+                run.expect("added before the commitment", value(added, added), 0);
+                run.expect("child before the commitment", value(child, child), 0);
+            });
+            run.expect("thrown", thrown, true);
+            //That was all: the transaction goes on.
+            tr[ *child].m_x += 1;
+            if(commits)
+                run.expect("committed", tr.commit(), true);
+        }
+        run.expect_all("added", added, {}, commits ? 10 : 0);
+        run.expect_all("child", child, {added}, commits ? 11 : 0);
+        if(was_elsewhere)
+            run.expect("child from elsewhere", value(elsewhere, child), commits ? 11 : 0);
+        run.expect("child from root", value(root, child), commits ? 11 : NOT_FOUND);
+        if(commits) {
+            (from_above ? root : parent)->iterate_commit_if([&](Transaction &tr) -> bool {
+                tr[ *released].m_x += 100;
+                return from->release(tr, released); });
+            run.expect("released", value(released, released), below ? 111 : 110);
+            run.expect("released from root", value(root, released), NOT_FOUND);
+        }
+    }
+    //Inserted, but not online: there is nothing to leave behind.
+    for(int variant = 0; variant < 2; ++variant) {
+        Run run{"release a node just inserted", 0};
+        run.variant = variant;
+        Sp root = run.node(), parent = run.node(), added = run.node(), child = run.node();
+        root->insert(parent);
+        root->iterate_commit_if([&](Transaction &tr) -> bool {
+            if( !parent->insert(tr, added, true))
+                return false;
+            const Sp &to = variant ? added : parent;
+            return to->insert(tr, child) && to->release(tr, child); });
         run.expect_all("added", added, {root, parent}, 0);
+        run.expect("children of added", Snapshot( *added).size(), 0);
         run.expect("child from root", value(root, child), NOT_FOUND);
+    }
+}
+//! What a transaction has inserted online, it can release again if it has not changed it.
+static void release_unchanged_node_inserted_online() {
+    enum {ONLY_RELEASE, PUT_BACK, PUT_BACK_ONLINE, MOVE, MOVE_ONLINE, CHANGED, NUM_WAYS};
+    for(int variant = 0; variant < 8 * NUM_WAYS; ++variant) {
+        const bool has_sibling = variant & 1, was_elsewhere = variant & 2, nested = variant & 4;
+        const int way = variant / 8;
+        sweep("insert online, release and commit", [&](Run &run) {
+            run.variant = variant;
+            Sp root = run.node(), other_parent = run.node(), added = run.node(), child = run.node(), elsewhere = run.node();
+            Sp parent = run.node(), upper = nested ? run.node() : root;
+            root->insert(other_parent);
+            if(nested)
+                upper->insert(parent); //upper itself is to be inserted online.
+            else
+                root->insert(parent);
+            added->insert(child);
+            if(has_sibling)
+                parent->insert(run.node());
+            if(was_elsewhere) {
+                elsewhere->insert(added);
+                Snapshot( *elsewhere).size();
+            }
+            Snapshot( *root).size();
+            bool before = false, thrown = false;
+            run([&]{
+                try {root->iterate_commit_if([&](Transaction &tr) -> bool {
+                    if(nested && !root->insert(tr, upper, true))
+                        return false;
+                    if( !parent->insert(tr, added, true))
+                        return false;
+                    const Snapshot &shot(tr); //tr[] would be a change.
+                    const long x = shot[ *added].m_x + shot[ *child].m_x;
+                    tr[ *root].m_x = 1000 + x;
+                    if(way == CHANGED)
+                        tr[ *child].m_x += 100;
+                    if( !parent->release(tr, added))
+                        return false;
+                    if((way == ONLY_RELEASE) || (way == CHANGED))
+                        return true;
+                    const bool is_back = (way == PUT_BACK) || (way == PUT_BACK_ONLINE);
+                    return (is_back ? parent : other_parent)->insert(tr, added, (way == PUT_BACK_ONLINE) || (way == MOVE_ONLINE)); });}
+                catch (const std::invalid_argument &) {
+                    thrown = true;
+                }
+            }, [&]{
+                before = (value(root, root) == 0);
+                run.expect("added from root, on the way", value(root, added), (before || (way == ONLY_RELEASE) || (way == CHANGED)) ? NOT_FOUND : 0);
+                add(added, 1);
+                add(child, 4);
+            });
+            const long x = s_fired ? 1 : 0, y = s_fired ? 4 : 0;
+            run.expect("thrown", thrown, way == CHANGED);
+            run.expect("root", value(root, root), (way == CHANGED) ? 0 : (1000 + ((s_fired && before) ? 5 : 0)));
+            for(int i = 0; i < 2; ++i) {
+                const bool in_parent = (way == PUT_BACK) || (way == PUT_BACK_ONLINE), in_other = (way == MOVE) || (way == MOVE_ONLINE);
+                const bool in_root = in_parent || in_other;
+                run.expect_all("added", added, {}, x + i * 10);
+                run.expect_all("child", child, {added}, y + i * 10);
+                run.expect("added from root", value(root, added), in_root ? (x + i * 10) : NOT_FOUND);
+                run.expect("child from root", value(root, child), in_root ? (y + i * 10) : NOT_FOUND);
+                run.expect("added from parent", value(parent, added), in_parent ? (x + i * 10) : NOT_FOUND);
+                run.expect("child from other", value(other_parent, child), in_other ? (y + i * 10) : NOT_FOUND);
+                if(was_elsewhere)
+                    run.expect("child from elsewhere", value(elsewhere, child), y + i * 10);
+                if( !i) {
+                    add(child, 10);
+                    add(added, 10);
+                }
+            }
+        });
+    }
+}
+//! A child of a node inserted online has kept its packet from an abandoned release(),
+//! and one more release() of it is on the way.
+static void release_below_node_inserted_online() {
+    sweep("insert online, release below it", [&](Run &run) {
+        Sp root = run.node(), added = run.node(), child = run.node();
+        root->insert(run.node());
+        added->insert(child);
+        added->insert(run.node());
+        Snapshot( *added).size();
+        {
+            Transaction tr( *added);
+            added->release(tr, child);
+        }
+        bool thrown = false;
+        run([&]{
+            Transaction tr( *added);
+            tr[ *child].m_x = 10;
+            added->release(tr, child);
+        }, [&]{
+            try {
+                root->iterate_commit_if([&](Transaction &tr) -> bool {
+                    return root->insert(tr, added, true) && added->release(tr, child); });
+            }
+            catch (const std::invalid_argument &) {
+                thrown = true;
+            }
+        });
+        run.expect("thrown", thrown, s_fired);
+        run.expect("child", value(child, child), 0);
+        run.expect("child from added", value(added, child), 0);
     });
+}
+//! (J) A node with a new child is released and put back online.
+static void put_back_online() {
+    for(int variant = 0; variant < 16; ++variant) {
+        const bool from_above = variant & 1, has_sibling = variant & 2, writes = variant & 4, commits = variant & 8;
+        Run run{"release and put back online", 0};
+        run.variant = variant;
+        Sp root = run.node(), parent = run.node(), child = run.node(), newer = run.node();
+        root->insert(parent);
+        if(has_sibling)
+            parent->insert(run.node());
+        parent->insert(child);
+        Snapshot( *root).size();
+        {
+            Transaction tr(from_above ? *root : *parent);
+            if(writes)
+                tr[ *child].m_x = 10;
+            bool ok = child->insert(tr, newer) && parent->release(tr, child) && parent->insert(tr, child, true);
+            run.expect("put back", ok, true);
+            aside([&]{ run.expect_all("child before the commitment", child, {parent, root}, 0); });
+            if(commits)
+                run.expect("committed", tr.commit(), true);
+        }
+        const long done = commits && writes ? 10 : 0;
+        aside([&]{ add(child, 1000); });
+        run.expect_all("child", child, {parent, root}, 1000 + done);
+        run.expect("children of child", Snapshot( *child).size(), commits ? 1 : 0);
+        run.expect("newer from root", value(root, newer), commits ? 0 : NOT_FOUND);
+        run.expect("newer", value(newer, newer), 0);
+    }
+}
+//! (K) One transaction inserts one node online into two parents, or once more with a node above it.
+static void insert_online_into_two_parents_at_once() {
+    for(int variant = 0; variant < 16; ++variant) {
+        const bool has_sibling = variant & 1, second_online = variant & 2, above = variant & 4, has_leaf = variant & 8;
+        Run run{"insert one node online twice", 0};
+        run.variant = variant;
+        Sp root = run.node(), a = run.node(), b = run.node(), added = run.node(), upper = run.node(), leaf = run.node();
+        root->insert(a);
+        root->insert(b);
+        if(has_sibling)
+            b->insert(run.node());
+        if(has_leaf)
+            added->insert(leaf);
+        if(above)
+            upper->insert(added);
+        Snapshot( *root).size();
+        root->iterate_commit_if([&](Transaction &tr) -> bool {
+            if( !a->insert(tr, added, true))
+                return false;
+            tr[ *added].m_x += 1;
+            if( !b->insert(tr, above ? upper : added, second_online))
+                return false;
+            tr[ *added].m_x += 1;
+            if(has_leaf)
+                tr[ *leaf].m_x += 1;
+            return true;
+        });
+        run.expect_all("added", added, {root, a, b}, 2);
+        if(has_leaf)
+            run.expect_all("leaf", leaf, {root, a, b, added}, 1);
+        add(added, 10);
+        run.expect_all("added", added, {root, a, b}, 12);
+    }
+}
+//! (M) A node inserted online, with a child held elsewhere, is taken at the commitment.
+static void commit_node_inserted_online() {
+    static const char *names[] = {"commit a node inserted online, against a Snapshot of it",
+        "commit a node inserted online, against a write to it", "commit a node inserted online, against a write to its child"};
+    for(int other = 0; other < 3; ++other) {
+        for(int variant = 0; variant < 8; ++variant) {
+            const bool look = variant & 1, has_sibling = variant & 2, from_above = variant & 4;
+            sweep(names[other], [&](Run &run) {
+                run.variant = variant;
+                // root -> parent -> leaf, added -> leaf
+                Sp root = run.node(), parent = run.node(), added = run.node(), leaf = run.node(), sibling = run.node();
+                root->insert(parent);
+                parent->insert(leaf);
+                added->insert(leaf);
+                if(has_sibling)
+                    added->insert(sibling);
+                if(look)
+                    Snapshot( *added).size();
+                auto transaction = inserted_online(from_above ? root : parent, parent, added);
+                Transaction &tr( *transaction);
+                tr[ *leaf].m_x += 1;
+                tr[ *added].m_x += 1;
+                bool committed = false;
+                run([&]{
+                    switch(other) {
+                    case 0: Snapshot( *added).size(); break;
+                    case 1: add(added, 100); break;
+                    case 2: add(leaf, 100); break;
+                    }
+                }, [&]{ committed = tr.commit(); });
+                if( !s_fired)
+                    committed = tr.commit(); //A Snapshot may have changed nothing.
+                run.expect_all("leaf", leaf, {root, parent, added}, committed + (other == 2 ? 100 : 0));
+                run.expect("added", value(added, added), committed + (other == 1 ? 100 : 0));
+                run.expect("added from root", value(root, added), committed ? 1 + (other == 1 ? 100 : 0) : NOT_FOUND);
+            });
+        }
+    }
 }
 //! One thread moves a node, with its child, to another parent; one writes to the child.
 static void move_and_write() {
@@ -709,8 +1071,10 @@ static void insert_cycle() {
 
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
-        abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, release_below_node_inserted_online, move_and_write,
-        release_beside_hard_link, insert_listed_node, insert_cycle};
+        abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, insert_online_too_late, insert_online_into_two_parents,
+        release_node_inserted_online, put_back_online, insert_online_into_two_parents_at_once, commit_node_inserted_online,
+        release_unchanged_node_inserted_online, release_below_node_inserted_online,
+        move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))

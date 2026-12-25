@@ -1492,6 +1492,13 @@ Node<XN>::leadsTo(const Node &target, const Packet &trpacket) const {
 // the child's Linkage to point it into the parent's packet.
 // Without online_after_insertion, the child becomes visible only after the
 // enclosing transaction commits.
+//
+// The child may be in use by other threads, or be a child of other nodes.  Two
+// intermediate commits renew the packet of the root, without changing its
+// contents.  The first is before the child's packet is collected, the second
+// after it: whoever then takes the child out of this transaction renews the
+// packet of this node (snapshotForUnbundle()), and commit() of this transaction
+// fails.
 //=============================================================================
 template <class XN>
 bool
@@ -1516,17 +1523,25 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
     packet->subnodes()->resize(packet->subpackets()->size());
     packet->subnodes()->back() = var;
 
-    if(online_after_insertion) {
-        bool has_failed = false;
-        //Tags serial.
-        local_shared_ptr<Packet> newpacket(tr.m_packet);
-        tr.m_packet = make_local_shared<Packet>( *tr.m_oldpacket);
-        if( !tr.m_packet->node().commit(tr)) {
-            printf("*\n");
-            has_failed = true;
+    //A node that is already below the root of this transaction, or that it has
+    //released, is not to be collected once more: its latest packet is in the
+    //transaction, not in the live tree.  The slot remains null, as without
+    //online_after_insertion, and \a var is found at its other place, if any.
+    auto is_in_transaction = [&]() -> bool {
+        {
+            scoped_atomic_view<PacketWrapper> wrapper( *var->m_link);
+            if(wrapper && wrapper->hasPriority()) //as a new node.
+                return false;
+            if(wrapper && (wrapper->m_bundle_serial == tr.m_serial) && wrapper->packet() && wrapper->bundledBySameAs(m_link))
+                return true; //This transaction has inserted it here once, and released it.
         }
-        tr.m_oldpacket = tr.m_packet;
-        tr.m_packet = newpacket;
+        return var->reverseLookup(tr.m_packet, false, 0, false, nullptr) ||
+            var->reverseLookup(tr.m_oldpacket, false, 0, false, nullptr);
+    };
+    if(online_after_insertion && !is_in_transaction()) {
+        //Tags serial.
+        if( !renewRoot(tr))
+            return false;
         for(int iter = 0;; ++iter) {
             // RAII OnExit: tags only on scope exit (continue / return)
             // unless commit() is called. iter==0 successful CAS stays
@@ -1534,6 +1549,13 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
             ScopedNegotiateLinkage<XN> scope(var->m_link, tr, iter,
                 ScopedNegotiateLinkage<XN>::TagMode::OnExit);
             if( !scope) continue;  // weak acquire lost — treat as CAS failure
+
+            if( !scope->hasPriority() && !scope->packet() && scope->bundledBySameAs(m_link)) {
+                //Another thread has inserted \a var here, and it has been bundled since.
+                tr.m_oldpacket = make_local_shared<Packet>( *tr.m_oldpacket); //Following commitment should fail.
+                scope.confirm_contention();
+                return false;
+            }
 
             local_shared_ptr<Packet> subpacket_new;
             // Pass scope directly — bundle_subpacket uses its view for
@@ -1549,20 +1571,15 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
             }
 
             //Marks for writing at subnode.
-            tr.m_packet = make_local_shared<Packet>( *tr.m_oldpacket);
-            if( !tr.m_packet->node().commit(tr)) {
-                printf("&\n");
-                has_failed = true;
+            if( !renewRoot(tr)) {
+                scope.confirm_contention();
+                return false;
             }
-            tr.m_oldpacket = tr.m_packet;
-            tr.m_packet = newpacket;
 
             auto newwrapper = make_local_shared<PacketWrapper>(
                 m_link, packet->size() - 1, tr.m_serial);
             newwrapper->packet() = subpacket_new;
             packet->subpackets()->back() = subpacket_new;
-            if(has_failed)
-                return false;
             if( !scope.compareAndSetWithHint(newwrapper, tr.m_started_time)) {
                 tr.m_oldpacket = make_local_shared<Packet>( *tr.m_oldpacket);
                 return false;
@@ -1575,6 +1592,19 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
     STRICT_assert(tr.m_packet->checkConsistency(tr.m_packet));
     return true;
 //		printf("i");
+}
+// renewRoot() — intermediate commit: a new packet with the same contents for the
+// root of the transaction.  If it fails, nobody else has tr.m_oldpacket, and the
+// following commitment fails too.
+template <class XN>
+bool
+Node<XN>::renewRoot(Transaction<XN> &tr) {
+    local_shared_ptr<Packet> newpacket(tr.m_packet);
+    tr.m_packet = make_local_shared<Packet>( *tr.m_oldpacket);
+    bool succeeded = tr.m_packet->node().commit(tr);
+    tr.m_oldpacket = tr.m_packet;
+    tr.m_packet = newpacket;
+    return succeeded;
 }
 template <class XN>
 void
@@ -1649,11 +1679,17 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
     // newsubwrapper: ownership transferred to var->m_link on CAS
     // success.  unique_ptr saves 2 atomic ops vs local_shared_ptr.
     local_shared_ptr<PacketWrapper> newsubwrapper;
+    bool inserted_online = false;
     auto nit = packet->subnodes()->begin();
     for(auto pit = packet->subpackets()->begin(); pit != packet->subpackets()->end();) {
         assert(nit != packet->subnodes()->end());
         if(nit->get() == &*var) {
             if( *pit) {
+                //\a var is to be left with the packet of this transaction, which
+                //only the packet of the former parent hides from the others until
+                //the commitment.
+                XN *old_parent = nullptr;
+                inserted_online = !var->reverseLookup(tr.m_oldpacket, false, 0, false, &old_parent) || (old_parent != this);
                 nullsubwrapper = scoped_atomic_view<PacketWrapper>(
                     *var->m_link,
                     scoped_atomic_view<PacketWrapper>::ADAPTIVE_THRESHOLD,
@@ -1662,7 +1698,21 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                     tr.m_oldpacket = make_local_shared<Packet>( *tr.m_oldpacket); //Following commitment should fail.
                     return false;
                 }
-                if(nullsubwrapper->hasPriority()) {
+                if(inserted_online) {
+                    //This transaction has inserted \a var, or a node above it, online:
+                    //nothing hides the packet.  No need to leave it if \a var has it
+                    //already, i.e. inserted here and not changed since.  Whoever takes
+                    //it from there renews this node, and commit() fails.  Not so with a
+                    //packet left there by the release() of another transaction, which
+                    //may be about to replace it: hence the serial.
+                    if( !nullsubwrapper->bundledBySameAs(m_link) || (nullsubwrapper->packet() != *pit) ||
+                        (nullsubwrapper->m_bundle_serial != tr.m_serial)) {
+                        if( !renewRoot(tr))
+                            return false; //Somebody has taken it.
+                        throw std::invalid_argument("release(): this transaction has inserted the node online and has changed it, or has inserted a node above it online.");
+                    }
+                }
+                else if(nullsubwrapper->hasPriority()) {
                     if(nullsubwrapper->packet() != *pit) {
                         tr.m_oldpacket = make_local_shared<Packet>( *tr.m_oldpacket); //Following commitment should fail.
                         return false;
@@ -1676,8 +1726,10 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                         return false;
                     }
                 }
-                newsubwrapper = make_local_shared<PacketWrapper>(m_link, idx, SerialGenerator::SERIAL_NULL);
-                newsubwrapper->packet() = *pit;
+                if( !inserted_online) {
+                    newsubwrapper = make_local_shared<PacketWrapper>(m_link, idx, SerialGenerator::SERIAL_NULL);
+                    newsubwrapper->packet() = *pit;
+                }
             }
             pit = packet->subpackets()->erase(pit);
             nit = packet->subnodes()->erase(nit);
@@ -1713,7 +1765,8 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
     tr[ *this].listChangeEvent();
 
     if( !newsubwrapper) {
-        //Packet of the released node is held by the other point inside the tr.m_packet.
+        //Packet of the released node is held by the other point inside the tr.m_packet,
+        //or by the node itself.
         return true;
     }
 
@@ -2243,19 +2296,29 @@ Node<XN>::snapshotForUnbundle(const local_shared_ptr<Linkage> &child_linkage,
     // --- Post-processing for unbundle (Step F) ---
     if(r.find_status == SnapshotStatus::DISTURBED)
         return SnapshotStatus::DISTURBED;
-    if(r.find_status == SnapshotStatus::VOID_PACKET) {
-        cas_infos->clear();
-        return SnapshotStatus::VOID_PACKET;
-    }
-    if(r.find_status == SnapshotStatus::NODE_MISSING && !r.parent_packet) {
-        return SnapshotStatus::NODE_MISSING;
-    }
+    if( !r.parent_packet)
+        return SnapshotStatus::NODE_MISSING; //The parent does not exist any more.
+
     SnapshotStatus status = r.status;
-    if(r.find_status == SnapshotStatus::NODE_MISSING) {
-        if(status == SnapshotStatus::COLLIDED)
-            return SnapshotStatus::NODE_MISSING;
+    const bool is_collided = (status == SnapshotStatus::COLLIDED) ||
+        ((serial != SerialGenerator::SERIAL_NULL) && ((*r.parent_scope)->m_bundle_serial == serial));
+    if((r.find_status == SnapshotStatus::NODE_MISSING) || (r.find_status == SnapshotStatus::VOID_PACKET)) {
+        //The parent that the child names has no packet of it: the child has been
+        //released, perhaps inserted again, or is being inserted online.  The
+        //latest packet is in the wrapper of the child.
+        if((serial != SerialGenerator::SERIAL_NULL) && (incoming_scope->m_bundle_serial == serial))
+            return SnapshotStatus::NODE_MISSING_AND_COLLIDED;
+        if(is_collided) {
+            //The parent belongs to this bundle or transaction, but the child does
+            //not.  Everything above has to be renewed all the same (see below).
+            cas_infos->clear();
+            return snapshotForUnbundle(child_linkage, incoming_scope,
+                child_subpacket_out, SerialGenerator::SERIAL_NULL, cas_infos);
+        }
         status = SnapshotStatus::NODE_MISSING;
     }
+    else if(is_collided)
+        return SnapshotStatus::COLLIDED;
 
     // Identity check intentionally omitted:
     //   r.parent_wrapper->packet()->node().m_link == r.parent_linkage
@@ -2275,16 +2338,6 @@ Node<XN>::snapshotForUnbundle(const local_shared_ptr<Linkage> &child_linkage,
     // caller retries.
 
     // CAS preparation
-    if(status == SnapshotStatus::COLLIDED)
-        return SnapshotStatus::COLLIDED;
-
-    if((serial != SerialGenerator::SERIAL_NULL) &&
-        ((*r.parent_scope)->m_bundle_serial == serial)) {
-        if(status == SnapshotStatus::NODE_MISSING)
-            return SnapshotStatus::NODE_MISSING;
-        return SnapshotStatus::COLLIDED;
-    }
-
     // Build new wrapper for this ancestor level.
     local_shared_ptr<Packet> *p(r.parent_packet);
     local_shared_ptr<PacketWrapper> newwrapper;
@@ -2318,18 +2371,12 @@ Node<XN>::snapshotForUnbundle(const local_shared_ptr<Linkage> &child_linkage,
             newwrapper);
         p = &newwrapper->packet();
     }
-    //A new packet even if there is no child to be missing: a node being inserted
-    //online already names this one as its parent, which does not list it yet.
-    //commit() of the transaction that inserts it compares the packets.
+    //A new packet even if there is no child to be missing, or if this node does not
+    //list the child: a node being inserted online already names this one as its
+    //parent.  commit() of the transaction that inserts it compares the packets.
     *p = make_local_shared<Packet>( **p);
     if(( *p)->size())
         ( *p)->m_missing = true;
-
-    if((status == SnapshotStatus::NODE_MISSING) && (serial != SerialGenerator::SERIAL_NULL) &&
-        (( !incoming_scope->hasPriority()) && (incoming_scope->m_bundle_serial == serial))) {
-        printf("!");
-        return SnapshotStatus::NODE_MISSING_AND_COLLIDED;
-    }
 
     return status;
 }
@@ -2551,6 +2598,12 @@ Node<XN>::snapshot(Snapshot<XN> &snapshot, bool multi_nodal,
             auto status = walkUpChain(linkage,
                 scope, &foundpacket, root_lifetime);
             switch(status) {
+            [[unlikely]] case SnapshotStatus::NODE_MISSING:
+            [[unlikely]] case SnapshotStatus::VOID_PACKET:
+                //The node has been released, or is being inserted online: the
+                //packet is in its own wrapper.
+                foundpacket = const_cast<local_shared_ptr<Packet> *>( &scope->packet());
+                [[fallthrough]];
             case SnapshotStatus::SUCCESS: {
                     if( !( *foundpacket)->missing() || !multi_nodal) {
                         snapshot.m_packet = *foundpacket;
@@ -2561,6 +2614,9 @@ Node<XN>::snapshot(Snapshot<XN> &snapshot, bool multi_nodal,
                     // The packet is imperfect, and then re-bundling the
                     // subpackets via unbundle.  Pass scope directly —
                     // its view IS the bundled_ref for the final CAS.
+                    // Also for a node that its parent does not list: a
+                    // transaction that is inserting it online has to fail,
+                    // so the packet of the parent must be renewed.
                     UnbundledStatus status = unbundle(nullptr, snapshot, scope);
                     switch(status) {
                     case UnbundledStatus::W_NEW_SUBVALUE:
@@ -2583,37 +2639,6 @@ Node<XN>::snapshot(Snapshot<XN> &snapshot, bool multi_nodal,
                 // walkUpChain disturbed by another thread; pre-CAS contention.
                 scope.confirm_contention();
                 continue;
-            [[unlikely]] case SnapshotStatus::NODE_MISSING:
-            [[unlikely]] case SnapshotStatus::VOID_PACKET:
-                //The packet has been released.
-                if( !scope->packet()->missing() || !multi_nodal) {
-                    snapshot.m_packet = scope->packet();
-                    scope.commit();
-                    return;
-                }
-#if defined(KAME_STM_OPTIONAL_OPTIMIZATION) && KAME_STM_OPTIONAL_OPTIMIZATION
-                // CAS-count optimization (not a correctness fix; see
-                // VERIFICATION.md §5 and BundleUnbundle_hardlink_
-                // nonatomic.tla).  Short-circuit the bundle-fall-
-                // through's chain walk by self-promoting this node
-                // directly: CAS a priority wrapper carrying the
-                // current local packet.  On success the next loop iter
-                // takes the hasPriority path; on CAS failure a peer
-                // advanced m_link and the normal retry resumes.
-                // Subtree absorption still happens via the subsequent
-                // bundle() (priority+missing falls through).  The
-                // ~10% test-time hang seen on
-                // claude/refactor-negotiate-scoped-f7de2 (b23fa954)
-                // is consistent with OS scheduling, not a logic gap.
-                {
-                    auto promoted = make_local_shared<PacketWrapper>(
-                        scope->packet(), snapshot.m_serial);
-                    scope.compareAndSet(promoted);
-                }
-                continue;
-#else
-                break;
-#endif
             }
         }
         // Fall through to bundle.  Pass scope directly — bundle()
@@ -2736,15 +2761,17 @@ Node<XN>::bundle_subpacket(ScopedNegotiateLinkage<XN> *supscope_super,
             }
             else {
                 if(subscope->packet()) {
-                    //Re-inserted, or being released by a transaction that has not
-                    //been committed yet, whose packet nobody may take.  The latter
-                    //has renewed this node since supscope was read.  Only a missing
-                    //packet needs the check: it is about to be written to subnode by
-                    //the bundle() below, while the others go no farther than the CAS
-                    //on this node.
-                    if(subscope->packet()->missing() &&
-                        supscope_super && ( *supscope_super != *m_link))
-                        return BundledStatus::DISTURBED;
+                    //Re-inserted, or being released or inserted online by a
+                    //transaction that has not been committed yet, whose packet nobody
+                    //may take.  Only a missing packet needs care: it is about to be
+                    //written to subnode by the bundle() below, while the others go no
+                    //farther than the CAS on this node.  unbundle() renews this node,
+                    //and that transaction fails.
+                    if(subscope->packet()->missing()) {
+                        if(supscope_super && ( *supscope_super != *m_link))
+                            return BundledStatus::DISTURBED;
+                        need_for_unbundle = true;
+                    }
                 }
                 else
                     return BundledStatus::DISTURBED;
@@ -2871,11 +2898,11 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
     assert(supscope->packet());
     assert(supscope->packet()->size());
     assert(supscope->packet()->missing());
+    assert(supscope->hasPriority()); //unbundle()'d by the caller, if necessary.
 
     Node &supernode(supscope->packet()->node());
 
-    if( !supscope->hasPriority() ||
-        (supscope->m_bundle_serial != bundle_serial)) {
+    if(supscope->m_bundle_serial != bundle_serial) {
         //Tags serial.
         // Keep local_shared_ptr (not unique_ptr) here: superwrapper is
         // moved into supscope.set_view after CAS for tracking.  unique_ptr
@@ -3441,7 +3468,7 @@ Node<XN>::unbundle(const int64_t *bundle_serial, Snapshot<XN> &snap,
         bundle_serial ? *bundle_serial : SerialGenerator::SERIAL_NULL, &cas_infos);
     if(status == SnapshotStatus::DISTURBED)
         return UnbundledStatus::DISTURBED;
-    if(status == SnapshotStatus::VOID_PACKET || status == SnapshotStatus::NODE_MISSING) {
+    if(status == SnapshotStatus::NODE_MISSING) {
         newsubpacket = const_cast<local_shared_ptr<Packet> *>( &subscope->packet());
         assert(newsubpacket);
     }
@@ -3459,7 +3486,7 @@ Node<XN>::unbundle(const int64_t *bundle_serial, Snapshot<XN> &snap,
     // move cas_infos entries' new_wrapper via set_view().
     // When cas_infos is non-empty, the root ancestor's bundle_serial
     // is in cas_infos.front() (root level pushes first).
-    // When empty (NODE_MISSING — node not actually bundled), the
+    // When empty (NODE_MISSING — the parent does not exist any more), the
     // sub-node's own bundle_serial (via subscope) is the root serial.
     int64_t root_bundle_serial = cas_infos.empty()
         ? subscope->m_bundle_serial

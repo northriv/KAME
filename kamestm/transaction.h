@@ -128,8 +128,12 @@ public:
 
     //! Adds a hard link to \a var.
     //! The subnode \a var will be storaged in the list of shared_ptr<XN>, NodeList.
-    //! \param[in] online_after_insertion If true, \a var can be accessed through \a tr (not appropriate for a shared object).
-    //! \return True if succeeded.
+    //! \param[in] online_after_insertion If true, \a var can be accessed through \a tr after this.
+    //!     Exceptions are a node that is already below the root of \a tr, which is accessible
+    //!     as before, and one that \a tr has released, which is not until the commitment.
+    //! \return True if succeeded.  Otherwise \a tr can not be committed any more: another
+    //!     thread has changed something, or has inserted \a var into this node.  Try again,
+    //!     as iterate_commit_if() does.
     //! \throw std::invalid_argument if \a var is already in the list of this node, or if
     //!     this node is \a var itself or below it: the tree must not have a cycle.
     //!     Being a child of another node as well is fine.
@@ -142,7 +146,10 @@ public:
     //! \sa release(), releaseAll(), swap().
     void insert(const shared_ptr<XN> &var);
     //! Removes a hard link to \a var from the list, NodeList.
-    //! \return True if succeeded.
+    //! \return True if succeeded.  Otherwise \a tr can not be committed any more; see insert().
+    //! \throw std::invalid_argument if \a tr itself has inserted \a var here online and has
+    //!     changed it (tr[*var] of a non-const \a tr counts as a change), or has inserted a node above
+    //!     \a var online.  Commit before releasing it.
     //! \sa insert(), releaseAll(), swap().
     bool release(Transaction<XN> &tr, const shared_ptr<XN> &var);
     //! Removes a hard link to \a var from the list, NodeList.
@@ -1542,6 +1549,9 @@ private:
     const Packet *changedPacket(const Packet &packet) const noexcept;
 //	static void fetchSubpackets(std::deque<local_shared_ptr<PacketWrapper> >  &subwrappers,
 //		const local_shared_ptr<Packet> &packet);
+    //! Intermediate commit: a new packet with the same contents for the root of \a tr.
+    static bool renewRoot(Transaction<XN> &tr);
+
     static void eraseSerials(local_shared_ptr<Packet> &packet, int64_t serial,
                              Snapshot<XN> &snap);
 protected:
