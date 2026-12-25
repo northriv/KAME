@@ -1,16 +1,17 @@
 /-!
 # KAME's STM: nodes with any number of parents (hard links), in a tree that changes as it runs
 
-`kamestm/transaction_impl.h` of KAME, as of 685d53f86, with one access to shared memory as one step:
+`kamestm/transaction_impl.h` of KAME, as of 28262837b, with one access to shared memory as one step:
 no other thread comes in within a step.  One node may be a child of any number of nodes.  Its packet is
 then in the slot of one of them, and the others have null in theirs.
 
 * `n`   the number of nodes (any)
 * `α`   the type of the payloads (any)
 
-Five defects of earlier versions are not in the model; the comments say "before ..." where they were.
-KAME 8be9434a5 fixed four, and 7cf0a4c6f the fifth (`Packet.drop`).
-`README.md` lists what the model leaves out or simplifies.
+The defects of earlier versions are not in the model; the comments say "before ..." where they were.  Of those
+in the table of `README.md`, KAME 8be9434a5 fixed A to D, 7cf0a4c6f F (`Packet.drop`), and 28262837b G to M,
+which are about online insertion, `insert(tr, c, true)`.
+`README.md` also lists what the model leaves out or simplifies.
 -/
 namespace KameDag
 
@@ -150,6 +151,18 @@ def Slot.write (g : Fin n → α) (c : Fin n) : Slot n α → Slot n α
 end
 
 mutual
+/-- Sets the payload of the nodes in `S` alone to `g`.  `x` is the node of this packet. -/
+def Packet.put (S : Fin n → Bool) (g : Fin n → α) (x : Fin n) : Packet n α → Packet n α
+  | .mk v m s f =>
+    if (.mk (if S x then g x else v) m s fun c => (f c).put S g c) = Packet.mk v m s f then .mk v m s f
+    else .mk (if S x then g x else v) m 0 fun c => (f c).put S g c
+def Slot.put (S : Fin n → Bool) (g : Fin n → α) (c : Fin n) : Slot n α → Slot n α
+  | .no => .no
+  | .null => .null
+  | .pkt q => .pkt (q.put S g c)
+end
+
+mutual
 /-- The payload of node `d`.  `x` is the node of this packet. -/
 def Packet.find (d x : Fin n) : Packet n α → Option α
   | .mk v _ _ f => if d = x then some v else (List.finRange n).findSome? fun c => (f c).find d c
@@ -183,24 +196,30 @@ end
 /-! ## Transactions -/
 
 /-- A change to a list of children. -/
-inductive Act (n : Nat) where
+inductive Act (n : Nat) (α : Type) where
   /-- `insert(tr, c)`: makes `c` a child.  `c` may have a parent already. -/
   | insert (c : Fin n)
+  /-- `insert(tr, c, true)` (online insertion): the same, but takes in the packet of `c` as well, so that the
+  transaction can go on reading and writing it. -/
+  | online (c : Fin n)
   /-- `release(tr, c)`: removes the child `c`. -/
   | release (c : Fin n)
   /-- `swap(tr, x, y)`: changes the order.  The model has no order, so this only sets `missing`. -/
   | swap
+  /-- `tr[*node] = ...`: reads the nodes in `S`, and writes the values of `g` to all of them.  If one of them cannot
+  be seen, this ends with an exception.  `path` is not used. -/
+  | write (S : Fin n → Bool) (g : (Fin n → Option α) → Fin n → α)
 
 /-- Whose children change, given as the path from the root of the transaction to that node. -/
-structure Op (n : Nat) where
+structure Op (n : Nat) (α : Type) where
   path : List (Fin n)
-  act : Act n
+  act : Act n α
 
 /-- A transaction.  It may write any function of what it reads. -/
 inductive Tx (n : Nat) (α : Type) where
   /-- `Transaction`: reads the subtree of `x` (`none` outside it), writes the values of `f` to all of its
   nodes, and then does `ops` in order. -/
-  | tree (x : Fin n) (f : (Fin n → Option α) → Fin n → α) (ops : List (Op n))
+  | tree (x : Fin n) (f : (Fin n → Option α) → Fin n → α) (ops : List (Op n α))
   /-- `SingleTransaction` (`trans(x)`): reads and writes the payload of `x` alone. -/
   | single (x : Fin n) (f : α → α)
 
@@ -227,6 +246,29 @@ structure Frame (n : Nat) (α : Type) where
   /-- The children that are done in this phase. -/
   done : Fin n → Bool
 
+/-- In the middle of an online insertion: the child `c` goes to the end of `path` from the root of the transaction.
+`old` is `m_oldpacket`, `new` is the packet with a slot for `c` (null) added, `ops` is the changes still to do. -/
+structure Job (n : Nat) (α : Type) where
+  old : Packet n α
+  new : Packet n α
+  path : List (Fin n)
+  c : Fin n
+  ops : List (Op n α)
+
+/-- Who called `bundle()`. -/
+inductive Caller (n : Nat) (α : Type) where
+  /-- `Node::snapshot`. -/
+  | snapshot
+  /-- `insert(tr, c, true)`, to collect the child `c` (`bundle_subpacket(0, ...)`). -/
+  | online (j : Job n α)
+  /-- The next `bundle()` outside. -/
+  | bundle (F : Frame n α) (outer : Caller n α)
+
+/-- Is it an inner `bundle()`, not the outermost one called from `Node::snapshot`? -/
+def Caller.inner : Caller n α → Bool
+  | .snapshot => false
+  | _ => true
+
 /-- In the middle of `release()`: taking the child `c` off its parent `p`. -/
 structure Unload (n : Nat) (α : Type) where
   p : Fin n
@@ -237,7 +279,7 @@ structure Unload (n : Nat) (α : Type) where
   keep : Packet n α
   /-- The packet without `c` (`newpacket`), and the changes still to do. -/
   new : Packet n α
-  ops : List (Op n)
+  ops : List (Op n α)
   /-- The path from the root of the transaction to `p`. -/
   path : List (Fin n)
 
@@ -247,6 +289,10 @@ inductive Goal (n : Nat) (α : Type) where
   | done
   /-- It was the commit in the middle of `release()`: go on with the rest. -/
   | unload (u : Unload n α)
+  /-- It was the first commit in the middle of an online insertion: go on to collect the child. -/
+  | online (j : Job n α)
+  /-- It was the second one: attach the child collected (wrapper `w`, packet `q`) to the parent. -/
+  | attach (j : Job n α) (w : Wrap n α) (q : Packet n α)
 
 /-- Why a thread is walking up the parents. -/
 inductive Why (n : Nat) (α : Type) where
@@ -258,15 +304,15 @@ inductive Why (n : Nat) (α : Type) where
   | commit (tx : Tx n α) (old next : Packet n α) (goal : Goal n α)
   /-- To take the child `c`, which `bundle()` is collecting, out of the parent it is in now (`unbundle()` in
   `bundle_subpacket`).  `w` is the wrapper of `c` read then. -/
-  | collect (tx : Tx n α) (outer : List (Frame n α)) (F : Frame n α) (c : Fin n) (w : Wrap n α)
+  | collect (tx : Tx n α) (outer : Caller n α) (F : Frame n α) (c : Fin n) (w : Wrap n α)
+  /-- To take the child that an online insertion is collecting out of the parent it is in now. -/
+  | online (tx : Tx n α) (j : Job n α)
 
 /-- One level on the way: the node, the wrapper read, and the latest packet. -/
 structure Level (n : Nat) (α : Type) where
   node : Fin n
   wrap : Wrap n α
   pkt : Packet n α
-  /-- The latest packet is in the node's own wrapper, not inside the packet of the parent. -/
-  root : Bool
 
 /-- `CASInfo`: replaces the wrapper of `node`, `old`, with one that has its own packet `new`.
 Before 8be9434a5 the C++ left a released node's wrapper saying that the packet is in the parent. -/
@@ -276,25 +322,27 @@ structure Entry (n : Nat) (α : Type) where
   new : Packet n α
 
 /-- Where a thread is, with its local variables at that point.
-`outer` is the calls of `bundle()` around this one, innermost first. -/
+`outer` is who called the `bundle()` in progress. -/
 inductive Pc (n : Nat) (α : Type) where
   | idle
   /- `Node::snapshot` → `Node::bundle` -/
   | snapshot (tx : Tx n α)
-  | enter (tx : Tx n α) (outer : List (Frame n α)) (x : Fin n) (w : Wrap n α)
-  | collect (tx : Tx n α) (outer : List (Frame n α)) (F : Frame n α)
-  | phase3 (tx : Tx n α) (outer : List (Frame n α)) (F : Frame n α)
-  | disturbed (tx : Tx n α) (F : Frame n α) (outer : List (Frame n α))
-  | reinserted (tx : Tx n α) (F : Frame n α) (outer : List (Frame n α)) (c : Fin n) (w : Wrap n α)
+  | enter (tx : Tx n α) (outer : Caller n α) (x : Fin n) (w : Wrap n α)
+  | collect (tx : Tx n α) (outer : Caller n α) (F : Frame n α)
+  | phase3 (tx : Tx n α) (outer : Caller n α) (F : Frame n α)
+  | disturbed (tx : Tx n α) (F : Frame n α) (outer : Caller n α)
   /- `Node::release` → `Node::commit` -/
   | release (tx : Tx n α) (old new : Packet n α) (path : List (Fin n)) (c : Fin n)
-      (keep : Packet n α) (ops : List (Op n))
+      (keep : Packet n α) (ops : List (Op n α))
   | commit (tx : Tx n α) (old next : Packet n α) (goal : Goal n α)
   | unload (tx : Tx n α) (old : Packet n α) (u : Unload n α)
+  /- Online insertion in `Node::insert`, then `Node::commit` -/
+  | gather (tx : Tx n α) (j : Job n α)
+  | attach (tx : Tx n α) (j : Job n α) (w : Wrap n α) (q : Packet n α)
   /- When the packet is in a parent: walk up, check on the way back, then take out from the top down -/
   | climb (why : Why n α) (path : List (Fin n × Wrap n α))
-  | check (why : Why n α) (up : Level n α) (opt req : List (Entry n α)) (todo : List (Fin n × Wrap n α))
-  | unbundle (why : Why n α) (opt req : List (Entry n α)) (me : Level n α)
+  | check (why : Why n α) (up : Level n α) (es : List (Entry n α)) (todo : List (Fin n × Wrap n α))
+  | unbundle (why : Why n α) (es : List (Entry n α)) (me : Level n α)
   /-- The C++ would use a null pointer here.  Proved not to happen. -/
   | crashed
 
@@ -307,8 +355,7 @@ inductive Choice (n : Nat) (α : Type) where
   | fail
   /-- Collect the child `c`, or succeed in the CAS on the child `c`. -/
   | child (c : Fin n)
-  /-- Go on another way (no tagging in `enter`, collecting again in `phase3`, skipping the upper levels in
-  `unbundle`). -/
+  /-- Go on another way (no tagging in `enter`, collecting again in `phase3`). -/
   | other
   /-- The child to collect was already in this thread's own `bundle()` (`COLLIDED`).  The C++ tells by a serial
   number.  Here a thread may conclude so at any time. -/
@@ -356,8 +403,13 @@ def Frame.begin (x : Fin n) (w : Wrap n α) (q : Packet n α) : Frame n α :=
 def Frame.take (F : Frame n α) (c : Fin n) (w : Wrap n α) (s : Slot n α) : Frame n α :=
   { F with org := upd F.org c (some w), new := F.new.set c s, done := upd F.done c true }
 
-/-- A new packet that is `missing` if it has children. -/
+/-- A packet that is made `missing` if it has children. -/
 def Packet.markKids (q : Packet n α) : Packet n α := if q.hasKids then q.mark true else q
+
+/-- The new packet of a parent that a child is taken out of.  It is `missing` if there are children.  It must be a
+new one even if there are none: a child that is being inserted online is not in the list of this parent yet.
+Before 28262837b the C++ could leave the parent as it was when the child was not in its list (H, M). -/
+def Packet.renewed (q : Packet n α) : Packet n α := q.mark q.hasKids
 
 /-- Adds the child `c` (`Node::insert`).  If it is a child already, this ends with an exception (in the C++
 from 685d53f86 on; an assertion before). -/
@@ -378,21 +430,48 @@ def Packet.slot (q : Packet n α) (path : List (Fin n)) (c : Fin n) : Slot n α 
   | some q => q.sub c
   | none => .no
 
+/-- Is it `insert(tr, c, true)`? -/
+def Act.isOnline (c : Fin n) : Act n α → Bool
+  | .online d => d = c
+  | _ => false
+
+/-- With the changes `rest` still to do, has this transaction already inserted `c` online at the end of `path`?
+The C++ tells by its own serial number in the wrapper of `c`. -/
+def Tx.placed : Tx n α → List (Op n α) → List (Fin n) → Fin n → Bool
+  | .tree _ _ ops, rest, path, c =>
+      (ops.take (ops.length - rest.length)).any fun op => op.act.isOnline c && decide (op.path = path)
+  | .single _ _, _, _, _ => false
+
 /-- Does `insert()`, `release()` and `swap()` in order, up to where a `release()` reads shared memory.
 If the path leads nowhere, this ends with an exception. -/
-def edit (tx : Tx n α) (old new : Packet n α) : List (Op n) → Pc n α
+def edit (tx : Tx n α) (old new : Packet n α) : List (Op n α) → Pc n α
   | [] => .commit tx old new .done
   | ⟨path, .insert c⟩ :: ops =>                           -- `Node::insert`
       match new.edit (Packet.add c) path with
       | some new => edit tx old new ops
       | none => .idle
+  | ⟨path, .online c⟩ :: ops =>
+      match new.edit (Packet.add c) path with
+      | some new =>
+          if tx.placed (⟨path, .online c⟩ :: ops) path c then edit tx old new ops -- the second time: stays null
+          else .commit tx old old (.online ⟨old, new, path, c, ops⟩) -- commit first
+      | none => .idle
+  | ⟨_, .write S g⟩ :: ops =>
+      if ∀ d, S d = true → (new.find d tx.node).isSome then
+        edit tx old (new.put S (g fun d => if S d then new.find d tx.node else none) tx.node) ops
+      else .idle
   | ⟨path, .swap⟩ :: ops =>                               -- `Node::swap`
       match new.edit (fun q => some (q.mark true)) path with
       | some new => edit tx old new ops
       | none => .idle
   | ⟨path, .release c⟩ :: ops =>                          -- `Node::release`
       match new.edit (Packet.drop c) path, new.slot path c with
-      | some new', .pkt keep => .release tx old new'.markKids path c keep ops
+      | some new', .pkt keep =>
+          match old.slot path c with
+          | .pkt _ => .release tx old new'.markKids path c keep ops
+          | _ =>                                          -- it, or a node above, was inserted online
+              if tx.placed ops path c then .release tx old new'.markKids path c keep ops
+              else .idle                                  -- a node above it: ends with an exception
       | some new', _ => edit tx old new'.markKids ops
       | none, _ => .idle
 
@@ -408,26 +487,44 @@ def Content.inside (p : Fin n) (keep : Packet n α) : Content n α → Bool
   | .own q => q = keep
   | .ref b _ => b = p
 
-/-- `next` is written to node `x`: the commit succeeded.  In the middle of `release()`, the packet written has
-the same contents and new stamps. -/
+/-- Is it in the parent `p`, with the packet `keep` left in the wrapper? -/
+def Content.left (p : Fin n) (keep : Packet n α) : Content n α → Bool
+  | .ref b (some q) => b = p ∧ q = keep
+  | _ => false
+
+/-- `next` is written to node `x`: the commit succeeded.  In the middle of `release()` or of an online insertion,
+the packet written has the same contents and new stamps. -/
 def committed (m : Mem n α) (tx : Tx n α) (x : Fin n) (next : Packet n α) :
     Goal n α → Mem n α × Pc n α × Event n α
   | .done => (m.set x (.own next), .idle, .commit tx)
   | .unload u =>
       let next := next.renew m.next u.path
       (m.set x (.own next), .unload tx next u, .silent)
+  | .online j =>
+      let next := next.renew m.next []
+      (m.set x (.own next), .gather tx { j with old := next }, .silent)
+  | .attach j w q =>
+      let next := next.renew m.next []
+      (m.set x (.own next), .attach tx { j with old := next } w q, .silent)
+
+/-- An online insertion has found the latest packet of the child, `q`.  If it is `missing`, the child is bundled
+first. -/
+def gathered (tx : Tx n α) (j : Job n α) (w : Wrap n α) (q : Packet n α) : Pc n α :=
+  if q.missing then .enter tx (.online j) j.c w else .commit tx j.old j.old (.attach j w q)
 
 /-- `bundle(x)` succeeded.  The outermost one makes the snapshot; an inner one has collected `x`. -/
-def bundled (tx : Tx n α) (outer : List (Frame n α)) (x : Fin n) (w : Wrap n α)
+def bundled (tx : Tx n α) (outer : Caller n α) (x : Fin n) (w : Wrap n α)
     (q : Packet n α) : Pc n α × Event n α :=
   match outer with
-  | [] => begin tx q
-  | F :: outer => (.collect tx outer (F.take x w (.pkt q)), .silent)
+  | .snapshot => begin tx q
+  | .online j => (.commit tx j.old j.old (.attach j w q), .silent)
+  | .bundle F outer => (.collect tx outer (F.take x w (.pkt q)), .silent)
 
-/-- `bundle()` returned `DISTURBED`.  The outermost one starts again from `snapshot`. -/
-def giveUp (tx : Tx n α) : List (Frame n α) → Pc n α
-  | [] => .snapshot tx
-  | F :: outer => .disturbed tx F outer
+/-- `bundle()` returned `DISTURBED`.  The outermost one starts again. -/
+def giveUp (tx : Tx n α) : Caller n α → Pc n α
+  | .snapshot => .snapshot tx
+  | .online j => .gather tx j
+  | .bundle F outer => .disturbed tx F outer
 
 /-- When walking up fails, go back to the start of the loop it was called from. -/
 def Why.again : Why n α → Pc n α
@@ -435,18 +532,18 @@ def Why.again : Why n α → Pc n α
   | .promote tx => .snapshot tx
   | .commit tx old next goal => .commit tx old next goal
   | .collect tx outer F _ _ => .disturbed tx F outer
+  | .online tx j => .gather tx j
 
 /-- Back at the bottom.  `me` is the level of the node it started from. -/
-def arrive (why : Why n α) (opt req : List (Entry n α)) (me : Level n α) : Pc n α × Event n α :=
+def arrive (why : Why n α) (es : List (Entry n α)) (me : Level n α) : Pc n α × Event n α :=
   match why with
   | .snapshot tx =>
       if tx.isSingle || !me.pkt.missing then begin tx me.pkt          -- `SnapshotStatus::SUCCESS` or `NODE_MISSING`
-      else if me.root then (.unbundle (.promote tx) [] [] me, .silent) -- a released node: `promoted`
       else (.climb (.promote tx) [(me.node, me.wrap)], .silent)        -- `unbundle()`
   | .commit tx old _ _ =>
-      if tx.isSingle || me.pkt = old then (.unbundle why opt req me, .silent)
+      if tx.isSingle || me.pkt = old then (.unbundle why es me, .silent)
       else (.idle, .silent)                               -- changed after the snapshot (`SUBVALUE_HAS_CHANGED`)
-  | _ => (.unbundle why opt req me, .silent)
+  | _ => (.unbundle why es me, .silent)
 
 /-- When this thread itself has replaced the wrapper of the parent it is bundling (`supscope_super` in
 `unbundle()`).  Gives up if that was not the wrapper it remembers. -/
@@ -472,7 +569,7 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
           if tx.isSingle || !q.missing then               -- the snapshot as it is
             let (pc, e) := begin tx q
             some (m, pc, e)
-          else some (m, .enter tx [] x (m.link x), .silent) -- to `bundle()`
+          else some (m, .enter tx .snapshot x (m.link x), .silent) -- to `bundle()`
       | .ref _ _ => some (m, .climb (.snapshot tx) [(x, m.link x)], .silent)     -- `walkUpChain()`
 
   /- ### `Node::bundle` -/
@@ -485,11 +582,6 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
             let (pc, e) := bundled tx outer x ⟨i, .own r⟩ r
             some (m, pc, e)
           else if m.link x = w then
-            let m' := m.set x (.own r)
-            some (m', .collect tx outer (.begin x (m'.link x) r), .silent)
-          else none
-      | ⟨_, .ref _ (some r)⟩ =>
-          if m.link x = w then
             let m' := m.set x (.own r)
             some (m', .collect tx outer (.begin x (m'.link x) r), .silent)
           else none
@@ -509,7 +601,7 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
           some (m, .collect tx outer { F with done := upd F.done c true }, .silent)
         else
           let take q :=
-            if q.missing then .enter tx (F :: outer) c w  -- bundle the child first
+            if q.missing then .enter tx (.bundle F outer) c w  -- bundle the child first
             else .collect tx outer (F.take c w (.pkt q))  -- collected
           let detach := .climb (.collect tx outer F c w) [(c, w)]
           match w.content with
@@ -519,7 +611,7 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
                 match F.new.sub c, keep with
                 | .pkt s, _ => some (m, if s.missing then detach                 -- `need_for_unbundle`
                     else .collect tx outer (F.take c w (.pkt s)), .silent)       -- as it is
-                | _, some q => some (m, if q.missing then .reinserted tx F outer c w  -- re-inserted
+                | _, some q => some (m, if q.missing then detach                 -- re-inserted (J)
                     else .collect tx outer (F.take c w (.pkt q)), .silent)
                 | _, none => some (m, .disturbed tx F outer, .silent)            -- `DISTURBED`
               else some (m, detach, .silent)                                     -- in another parent
@@ -528,12 +620,6 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
   -- The child could not be collected: go on if this node is as it was, stop if it has changed.
   | .disturbed tx F outer, .ok =>
       if m.link F.node = F.sup then some (m, .collect tx outer F, .silent)
-      else some (m, giveUp tx outer, .silent)
-
-  -- The packet of a released node was still there.  Whether the node was re-inserted, or a `release()` is not
-  -- committed yet, shows in whether this node is as it was.  Before 8be9434a5 the C++ did not check.
-  | .reinserted tx F outer c w, .ok =>
-      if m.link F.node = F.sup then some (m, .enter tx (F :: outer) c w, .silent)
       else some (m, giveUp tx outer, .silent)
 
   -- Phase 2: write the collected packets, still `missing`.
@@ -566,7 +652,7 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
       else none
   -- An inner `bundle()` with a child whose packet is not there or `missing` hands it to the outer one, `missing`.
   | .phase3 tx outer F, .leave =>
-      if F.allDone ∧ m.link F.node = F.sup ∧ outer ≠ [] ∧ F.new.partial = true then
+      if F.allDone ∧ m.link F.node = F.sup ∧ outer.inner ∧ F.new.partial = true then
         let m' := m.set F.node (.own F.new)
         let (pc, e) := bundled tx outer F.node (m'.link F.node) F.new
         some (m', pc, e)
@@ -579,9 +665,14 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
   | .release tx old new path c keep ops, .ok =>
       let w := m.link c
       let p := dest tx.node path
-      if w.content.inside p keep then
-        some (m, .commit tx old old (.unload ⟨p, c, w, keep, new, ops, path⟩), .silent) -- commit first
-      else some (m, .idle, .silent)                       -- the commit will fail
+      match old.slot path c with
+      | .pkt _ =>
+          if w.content.inside p keep then
+            some (m, .commit tx old old (.unload ⟨p, c, w, keep, new, ops, path⟩), .silent) -- commit first
+          else some (m, .idle, .silent)                   -- the commit will fail
+      | _ =>                                              -- this transaction has inserted the child online
+          if w.content.left p keep then some (m, edit tx old new ops, .silent) -- as inserted: only off the list
+          else some (m, .idle, .silent)                   -- changed here (an exception), or taken by others
   | .release _ _ _ _ _ _ _, .fail => some (m, .idle, .silent)
 
   -- Leave the packet with the released child.  If this succeeds, go on with the other changes.
@@ -590,6 +681,35 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
         some (m.set u.c (.ref u.p (some u.keep)), edit tx old u.new u.ops, .silent)
       else some (m, .idle, .silent)
   | .unload _ _ _, .fail => some (m, .idle, .silent)
+
+  /- ### Online insertion in `Node::insert` -/
+
+  -- Collect the latest packet of the child to insert (`bundle_subpacket(0, ...)`).  Before 28262837b, this did not
+  -- end in the case (G), and the child was collected in the case (K).
+  | .gather tx j, .ok =>
+      let w := m.link j.c
+      let detach := .climb (.online tx j) [(j.c, w)]
+      match j.old.slot j.path j.c, w.content with
+      | .pkt _, _ => some (m, edit tx j.old j.new j.ops, .silent) -- put back: the slot stays null (K)
+      | _, .own q => some (m, gathered tx j w q, .silent)
+      | _, .ref p keep =>
+          if p = dest tx.node j.path then
+            match keep with
+            | some q => some (m, if q.missing then detach else gathered tx j w q, .silent)
+            | none => some (m, .idle, .silent)            -- another thread has inserted it here (G)
+          else some (m, detach, .silent)
+  -- The child is elsewhere in the tree of this transaction: the slot stays null, as with an ordinary `insert()`.
+  | .gather tx j, .collide => some (m, edit tx j.old j.new j.ops, .silent)
+  | .gather _ _, .fail => some (m, .idle, .silent)
+
+  -- Attach the child to the parent, which does not list it yet.  Then go on with the rest of the changes.
+  | .attach tx j w q, .ok =>
+      if m.link j.c = w then
+        match j.new.edit (fun r => some (r.set j.c (.pkt q))) j.path with
+        | some new => some (m.set j.c (.ref (dest tx.node j.path) (some q)), edit tx j.old new j.ops, .silent)
+        | none => some (m, .crashed, .silent)
+      else some (m, .idle, .silent)
+  | .attach _ _ _ _, .fail => some (m, .idle, .silent)
 
   /- ### `Node::commit` -/
 
@@ -618,39 +738,40 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
       | (_, ⟨_, .ref p _⟩) :: _ =>
           let w := m.link p
           match w.content with
-          | .own q => some (m, .check why ⟨p, w, q, true⟩ [] [] path, .silent)
+          | .own q => some (m, .check why ⟨p, w, q⟩ [] path, .silent)
           | .ref _ _ => some (m, .climb why ((p, w) :: path), .silent)
       | _ => none
   | .climb why _, .fail => some (m, why.again, .silent)
 
   -- From the top down: check that the wrapper is as it was read, and find the packet in that of the parent
   -- (`findChildSlot`).  Also prepare the CAS that makes the parent `missing` (`CASInfo`).
-  | .check why up opt req todo, .ok =>
+  | .check why up es todo, .ok =>
       match todo with
       | (a, w) :: rest =>
           if m.link a = w then
-            let e : Entry n α := ⟨up.node, up.wrap, up.pkt.markKids⟩
-            let next opt req me :=
-              if rest ≠ [] then some (m, .check why me opt req rest, .silent)
-              else let (pc, e) := arrive why opt req me
+            let es := es ++ [⟨up.node, up.wrap, up.pkt.renewed⟩]
+            let next q :=
+              let me := ⟨a, w, q⟩
+              if rest ≠ [] then some (m, .check why me es rest, .silent)
+              else let (pc, e) := arrive why es me
                 some (m, pc, e)
             match up.pkt.sub a, w.content with
-            | .pkt s, _ => next opt (req ++ [e]) ⟨a, w, s, false⟩
-            | _, .ref _ (some k) => next (opt ++ req ++ [e]) [] ⟨a, w, k, true⟩  -- it had been released
+            | .pkt s, _ => next s
+            | _, .ref _ (some k) => next k                -- released, or being inserted online
             | _, _ => some (m, .crashed, .silent)
           else some (m, why.again, .silent)
       | [] => none
-  | .check why _ _ _ _, .fail => some (m, why.again, .silent)
+  | .check why _ _ _, .fail => some (m, why.again, .silent)
 
   /- ### `Node::unbundle` -/
 
-  | .unbundle why opt req me, .ok =>
-      match opt ++ req with
-      | e :: _ =>                                         -- make them `missing`, from the top down
+  | .unbundle why es me, .ok =>
+      match es with
+      | e :: es =>                                        -- make them `missing`, from the top down
           if m.link e.node = e.old then
             let m' := m.set e.node (.own e.new)
             match why.follow e (m'.link e.node) with
-            | some why => some (m', .unbundle why opt.tail (if opt = [] then req.tail else req) me, .silent)
+            | some why => some (m', .unbundle why es me, .silent)
             | none => some (m', why.again, .silent)
           else none
       | [] =>                                             -- take out the node itself at last
@@ -662,20 +783,17 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
             | .commit (.tree x f ops) _ next goal => some (committed m (.tree x f ops) me.node next goal)
             | .commit (.single x f) old next goal => some (m', .commit (.single x f) old next goal, .silent)
             | .collect tx outer F c _ =>
-                some (m', if me.pkt.missing then .enter tx (F :: outer) c (m'.link c)
+                some (m', if me.pkt.missing then .enter tx (.bundle F outer) c (m'.link c)
                   else .collect tx outer (F.take c (m'.link c) (.pkt me.pkt)), .silent)
+            | .online tx j => some (m', gathered tx j (m'.link j.c) me.pkt, .silent)
           else none
-  -- Where the parent's packet did not have the node, the CASes above it may be left out (`VOID_PACKET`,
-  -- `NODE_MISSING`).
-  | .unbundle why opt req me, .other =>
-      if opt ≠ [] then some (m, .unbundle why [] req me, .silent) else none
   -- The child was in another parent, and that one is in this thread's own `bundle()`: the slot becomes null
   -- (`COLLIDED`).
-  | .unbundle (.collect tx outer F c w) _ _ _, .collide =>
+  | .unbundle (.collect tx outer F c w) _ _, .collide =>
       if w.content.parent ≠ some F.node then some (m, .collect tx outer (F.take c w .null), .silent)
       else none
-  | .unbundle why opt req _, .fail =>
-      match why, opt ++ req with
+  | .unbundle why es _, .fail =>
+      match why, es with
       | .commit _ _ _ _, [] => some (m, .idle, .silent)   -- `SUBVALUE_HAS_CHANGED`
       | _, _ => some (m, why.again, .silent)
 

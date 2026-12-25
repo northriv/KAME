@@ -121,9 +121,8 @@ theorem can_step {es : List (Fin k × Event n α)} {s : State n k α} (h : Run v
   | crashed => exact absurd rfl hc
   | snapshot tx => refine ⟨.ok, ?_⟩; simp only [step]; split <;> (try split) <;> exact ⟨_, rfl⟩
   | disturbed tx F outer => refine ⟨.ok, ?_⟩; simp only [step]; split <;> exact ⟨_, rfl⟩
-  | reinserted tx F outer c w => refine ⟨.ok, ?_⟩; simp only [step]; split <;> exact ⟨_, rfl⟩
   | commit tx old next goal => cases tx <;> exact ⟨.fail, _, rfl⟩
-  | unbundle why opt req me => refine ⟨.fail, ?_⟩; simp only [step]; split <;> exact ⟨_, rfl⟩
+  | unbundle why es me => refine ⟨.fail, ?_⟩; simp only [step]; split <;> exact ⟨_, rfl⟩
   | _ => exact ⟨.fail, _, rfl⟩
 
 end KameDag

@@ -410,108 +410,7 @@ theorem WF.write {g : Fin n → α} {x} {q : Packet n α} (h : WF x q) : WF x (q
       exact ⟨l', _, by rw [write_get, h6]; rfl, h7⟩
 end
 
-/-! ## How the writes and the changes have changed a packet -/
-
-/-- The packet of node `b` went from `q` to `q'`.  `g` is the new values and `K` the new children.
-`R` is the released nodes: (parent, child, the packet to leave).  Stamps from `N` on are new. -/
-inductive From (N : Nat) (R : List (Fin n × Fin n × Packet n α)) (g : Fin n → α)
-    (K : Fin n → Fin n → Bool) : Fin n → Packet n α → Packet n α → Prop
-  | intro {b q q'} (t : Fin n → Packet n α) : (q' = q ∨ q'.stamp = 0 ∨ N ≤ q'.stamp) → q'.val = g b →
-      q'.kid = K b → (∀ c s, q.sub c = .pkt s → From N R g K c s (t c)) →
-      (∀ c s, q.sub c = .pkt s → q'.sub c = .pkt (t c) ∨ ((∀ s', q'.sub c ≠ .pkt s') ∧ (b, c, t c) ∈ R)) →
-      (∀ c s', q'.sub c = .pkt s' → ∃ s, q.sub c = .pkt s) → From N R g K b q q'
-
-section
-variable {N : Nat} {R R' : List (Fin n × Fin n × Packet n α)} {g : Fin n → α}
-  {K K' : Fin n → Fin n → Bool} {b : Fin n} {q q' : Packet n α}
-
-theorem From.mk (h1 : q' = q ∨ q'.stamp = 0 ∨ N ≤ q'.stamp) (h2 : q'.val = g b) (h3 : q'.kid = K b)
-    (h4 : ∀ c s, q.sub c = .pkt s → (∃ s', q'.sub c = .pkt s' ∧ From N R g K c s s') ∨
-      ((∀ s', q'.sub c ≠ .pkt s') ∧ ∃ k, (b, c, k) ∈ R ∧ From N R g K c s k))
-    (h5 : ∀ c s', q'.sub c = .pkt s' → ∃ s, q.sub c = .pkt s) : From N R g K b q q' := by
-  have key : ∀ c, ∃ t, ∀ s, q.sub c = .pkt s → From N R g K c s t ∧
-      (q'.sub c = .pkt t ∨ ((∀ s', q'.sub c ≠ .pkt s') ∧ (b, c, t) ∈ R)) := by
-    intro c
-    by_cases h : ∃ s, q.sub c = .pkt s
-    · obtain ⟨s, h⟩ := h
-      rcases h4 c s h with ⟨t, e, f⟩ | ⟨e, t, m, f⟩
-      · exact ⟨t, fun s' h' => by rw [h] at h'; cases h'; exact ⟨f, .inl e⟩⟩
-      · exact ⟨t, fun s' h' => by rw [h] at h'; cases h'; exact ⟨f, .inr ⟨e, m⟩⟩⟩
-    · exact ⟨q, fun s h' => absurd ⟨s, h'⟩ h⟩
-  have key := Classical.axiomOfChoice key
-  obtain ⟨t, ht⟩ := key
-  exact .intro t h1 h2 h3 (fun c s h => (ht c s h).1) (fun c s h => (ht c s h).2) h5
-
-theorem From.stamp (h : From N R g K b q q') : q' = q ∨ q'.stamp = 0 ∨ N ≤ q'.stamp := by cases h; assumption
-theorem From.val (h : From N R g K b q q') : q'.val = g b := by cases h; assumption
-theorem From.kid (h : From N R g K b q q') : q'.kid = K b := by cases h; assumption
-theorem From.slot (h : From N R g K b q q') {c s} (e : q.sub c = .pkt s) :
-    (∃ s', q'.sub c = .pkt s' ∧ From N R g K c s s') ∨
-      ((∀ s', q'.sub c ≠ .pkt s') ∧ ∃ k, (b, c, k) ∈ R ∧ From N R g K c s k) := by
-  cases h with | intro t _ _ _ h1 h2 _ => exact (h2 c s e).imp (fun h => ⟨_, h, h1 c s e⟩) fun h => ⟨h.1, _, h.2, h1 c s e⟩
-theorem From.back (h : From N R g K b q q') {c s'} (e : q'.sub c = .pkt s') : ∃ s, q.sub c = .pkt s := by
-  cases h with | intro _ _ _ _ _ _ h => exact h c s' e
-
-/-- A place in the new packet is also a place in the old one. -/
-theorem From.get {l} : ∀ {b} {q q' r' : Packet n α}, From N R g K b q q' → q'.get l = some r' →
-    ∃ r, q.get l = some r ∧ From N R g K (dest b l) r r' := by
-  induction l with
-  | nil => intro b q q' r' h e; simp at e; exact ⟨q, by simp, e ▸ h⟩
-  | cons c l ih =>
-    intro b q q' r' h e
-    obtain ⟨s', h1, h2⟩ := get_cons_some e
-    obtain ⟨s, h3⟩ := h.back h1
-    rcases h.slot h3 with ⟨s2, h4, h5⟩ | ⟨h4, _⟩
-    · rw [h1] at h4; cases h4
-      obtain ⟨r, h6, h7⟩ := ih h5 h2
-      exact ⟨r, by rwa [get_cons_pkt h3], h7⟩
-    · exact absurd h1 (h4 s')
-
-/-- `K` and `R` may be changed where they do not matter. -/
-theorem From.mono (h : From N R g K b q q') (hR : ∀ x ∈ R, x ∈ R') :
-    (∀ l r, q.get l = some r → K' (dest b l) = K (dest b l)) → From N R' g K' b q q' := by
-  induction h with
-  | @intro b q q' t h1 h2 h3 _ h4 h5 ih =>
-    intro hK
-    have hK' : ∀ c s, q.sub c = .pkt s → ∀ l r, s.get l = some r → K' (dest c l) = K (dest c l) :=
-      fun c s e l r h => hK (c :: l) r (by rwa [get_cons_pkt e])
-    exact .intro t h1 h2 (h3.trans (hK [] q (by simp)).symm) (fun c s e => ih c s e (hK' c s e))
-      (fun c s e => (h4 c s e).imp id fun h => ⟨h.1, hR _ h.2⟩) h5
-
-/-- Changing the stamps of the old packet does not change how the new one relates to it. -/
-theorem From.renew {k} {l} : ∀ {b} {q q' : Packet n α}, From N R g K b q q' →
-    (∀ l1 l2 r', l = l1 ++ l2 → q'.get l1 = some r' → r'.stamp = 0) →
-    (∀ l1 c l2 r, l = l1 ++ c :: l2 → q'.get l1 = some r → ∃ s, r.sub c = .pkt s) →
-    From N R g K b (q.renew k l) q' := by
-  induction l with
-  | nil =>
-    intro b q q' h h0 _
-    rw [renew_nil]
-    exact .mk (.inr (.inl (h0 [] [] q' rfl (by simp)))) h.val h.kid (fun _ _ e => h.slot e) (fun _ _ e => h.back e)
-  | cons d l ih =>
-    intro b q q' h h0 hp
-    have h0' := h0 [] (d :: l) q' rfl (by simp)
-    obtain ⟨s', hs'⟩ := hp [] d l q' rfl (by simp)
-    obtain ⟨s, hs⟩ := h.back hs'
-    rw [renew_cons_pkt hs]
-    refine .mk (.inr (.inl h0')) h.val h.kid (fun c s1 e => ?_) (fun c s1 e => ?_)
-    · by_cases hc : c = d
-      · subst hc
-        simp only [Packet.sub, upd_same] at e; cases e
-        rcases h.slot hs with ⟨s2, h6, h7⟩ | ⟨h6, _⟩
-        · rw [hs'] at h6; cases h6
-          exact .inl ⟨s', hs', ih h7 (fun l1 l2 r' e h => h0 (c :: l1) l2 r' (by rw [e]; rfl) (by rwa [get_cons_pkt hs']))
-            (fun l1 c' l2 r e h => hp (c :: l1) c' l2 r (by rw [e]; rfl) (by rwa [get_cons_pkt hs']))⟩
-        · exact absurd hs' (h6 s')
-      · have e : q.sub c = .pkt s1 := (upd_ne q.sub _ hc).symm.trans e
-        exact h.slot e
-    · by_cases hc : c = d
-      · subst hc; exact ⟨_, upd_same ..⟩
-      · obtain ⟨s2, h'⟩ := h.back e
-        exact ⟨s2, (upd_ne q.sub _ hc).trans h'⟩
-end
-
-/-! ### Editing the end of a path -/
+/-! ## Changes -/
 
 theorem edit_nil {h : Packet n α → Option (Packet n α)} {q : Packet n α} : q.edit h [] = h q := by
   cases q; rfl
@@ -538,6 +437,16 @@ theorem edit_get {h : Packet n α → Option (Packet n α)} {path} : ∀ {q q' :
     exact ⟨r, r', by rwa [get_cons_pkt h1], h4, by rwa [get_cons_pkt (s := s') (by simp)]⟩
 
 /-- Every packet on the way is a new copy. -/
+theorem edit_some {h : Packet n α → Option (Packet n α)} {path} : ∀ {q r r' : Packet n α},
+    q.get path = some r → h r = some r' → ∃ q', q.edit h path = some q' := by
+  induction path with
+  | nil => intro q r r' e h1; simp at e; subst e; exact ⟨r', by rw [edit_nil]; exact h1⟩
+  | cons c path ih =>
+    intro q r r' e h1
+    obtain ⟨s, h2, h3⟩ := get_cons_some e
+    obtain ⟨s', h4⟩ := ih h3 h1
+    exact ⟨_, by rw [Packet.edit, h2]; simp only [h4]; rfl⟩
+
 theorem edit_stamp {h : Packet n α → Option (Packet n α)} (hh : ∀ r r', h r = some r' → r'.stamp = 0) {path} :
     ∀ {q q' : Packet n α}, q.edit h path = some q' → ∀ l1 l2 r', path = l1 ++ l2 →
       q'.get l1 = some r' → r'.stamp = 0 := by
@@ -566,133 +475,130 @@ theorem edit_path {h : Packet n α → Option (Packet n α)} {path} {q q' : Pack
   exact ⟨s, h⟩
 
 theorem edit_wf {h : Packet n α → Option (Packet n α)} {path} :
-    ∀ {x} {q q' : Packet n α}, (∀ r r', WF (dest x path) r → h r = some r' → WF (dest x path) r') →
+    ∀ {x} {q q' : Packet n α}, (∀ r r', q.get path = some r → WF (dest x path) r → h r = some r' → WF (dest x path) r') →
       WF x q → q.edit h path = some q' → WF x q' := by
   induction path with
-  | nil => intro x q q' hh hq e; rw [edit_nil] at e; exact hh _ _ hq e
+  | nil => intro x q q' hh hq e; rw [edit_nil] at e; exact hh _ _ (by simp) hq e
   | cons c path ih =>
     intro x q q' hh hq e
     obtain ⟨s, s', h1, h2, rfl⟩ := edit_cons e
     refine .of_missing rfl fun d t e => ?_
     simp only [mark_sub, set_sub] at e
     by_cases hd : d = c
-    · subst hd; rw [upd_same] at e; cases e; exact ih hh (hq.sub h1) h2
+    · subst hd; rw [upd_same] at e; cases e
+      exact ih (fun r r' h => hh r r' (by rwa [get_cons_pkt h1])) (hq.sub h1) h2
     · rw [upd_ne _ _ hd] at e; exact hq.sub e
 
-/-- Only the node `p` at the end of the path has changed: its children are now `κ`, and the packets of the
-released ones are in `R'`. -/
-theorem From.edit {N : Nat} {R R' : List (Fin n × Fin n × Packet n α)} {g : Fin n → α}
-    {K : Fin n → Fin n → Bool} {κ : Fin n → Bool} {h : Packet n α → Option (Packet n α)}
-    (hR : ∀ x ∈ R, x ∈ R') {path} : ∀ {b} {q q' q'' : Packet n α}, From N R g K b q q' → Once b q →
-    q'.edit h path = some q'' →
-    (∀ r r', q'.get path = some r → h r = some r' → r'.stamp = 0 ∧ r'.val = r.val ∧ r'.kid = κ ∧
-      (∀ c s, r'.sub c = .pkt s → r.sub c = .pkt s) ∧
-      (∀ c s, r.sub c = .pkt s → r'.sub c = .pkt s ∨ ((∀ s', r'.sub c ≠ .pkt s') ∧ (dest b path, c, s) ∈ R'))) →
-    From N R' g (upd K (dest b path) κ) b q q'' := by
+/-- The same value, children, and packets in the slots: the same packet, or a new copy of it. -/
+structure Like (r r' : Packet n α) : Prop where
+  stamp : r' = r ∨ r'.stamp = 0
+  val : r'.val = r.val
+  kid : r'.kid = r.kid
+  slot : ∀ c, (∃ s, r'.sub c = .pkt s) ↔ ∃ s, r.sub c = .pkt s
+
+theorem Like.rfl {r : Packet n α} : Like r r := ⟨.inl (Eq.refl _), Eq.refl _, Eq.refl _, fun _ => Iff.rfl⟩
+
+/-- After a change at the end of a path, every place is as before, a copy, or the place changed.  `Q` is about the
+packets that are new in a slot. -/
+theorem edit_place {φ : Packet n α → Option (Packet n α)} {Q : Fin n → Packet n α → Prop}
+    (hφ : ∀ r r', φ r = some r' → ∀ d s, r'.sub d = .pkt s → r.sub d = .pkt s ∨ Q d s) {path} :
+    ∀ {q q' : Packet n α}, q.edit φ path = some q' → ∀ l r', q'.get l = some r' →
+      (∃ r, q.get l = some r ∧ ((l ≠ path ∧ Like r r') ∨ (l = path ∧ φ r = some r'))) ∨
+      ∃ d l2 s, l = path ++ d :: l2 ∧ Q d s ∧ s.get l2 = some r' := by
   induction path with
   | nil =>
-    intro b q q' q'' hf ho e hh
+    intro q q' e l r' hl
     rw [edit_nil] at e
-    obtain ⟨h1, h2, h3, h4, h5⟩ := hh q' q'' (by simp) e
-    -- the nodes below are not `b`
-    have low : ∀ c s s', q.sub c = .pkt s → From N R g K c s s' → From N R' g (upd K (dest b []) κ) c s s' :=
-      fun c s s' hc hs => hs.mono hR fun l r hl => upd_ne _ _ fun he => by
-        have := ho (c :: l) [] r q (by rwa [get_cons_pkt hc]) (by simp) he
-        cases this
-    refine .mk (.inr (.inl h1)) (h2.trans hf.val) (h3.trans (upd_same K b κ).symm) (fun c s hc => ?_) (fun c s' hc => hf.back (h4 c s' hc))
-    rcases hf.slot hc with ⟨s', h6, h7⟩ | ⟨h6, k, h7, h8⟩
-    · rcases h5 c s' h6 with h9 | ⟨h9, h10⟩
-      · exact .inl ⟨s', h9, low c s s' hc h7⟩
-      · exact .inr ⟨h9, s', h10, low c s s' hc h7⟩
-    · exact .inr ⟨fun s' h => h6 s' (h4 c s' h), k, hR _ h7, low c s k hc h8⟩
-  | cons d path ih =>
-    intro b q q' q'' hf ho e hh
-    obtain ⟨t, t', ht, e', rfl⟩ := edit_cons e
-    obtain ⟨u, hu⟩ := hf.back ht
-    have hft : From N R g K d u t := by
-      rcases hf.slot hu with ⟨s', h6, h7⟩ | ⟨h6, _⟩
-      · rw [ht] at h6; cases h6; exact h7
-      · exact absurd ht (h6 t)
-    have hrec := ih hft (ho.sub hu) e' (fun r r' h1 h2 => hh r r' (by rwa [get_cons_pkt ht]) h2)
-    obtain ⟨r0, r0', hg0, _, _⟩ := edit_get e'
-    obtain ⟨r1, hg1, _⟩ := hft.get hg0
-    have hg1 : q.get (d :: path) = some r1 := by rwa [get_cons_pkt hu]
-    have hbp : b ≠ dest d path := fun he => by
-      have := ho [] (d :: path) q r1 (by simp) hg1 he; cases this
-    have low : ∀ c s s', c ≠ d → q.sub c = .pkt s → From N R g K c s s' →
-        From N R' g (upd K (dest d path) κ) c s s' :=
-      fun c s s' hcd hc hs => hs.mono hR fun l r hl => upd_ne _ _ fun he => by
-        have := ho (c :: l) (d :: path) r r1 (by rwa [get_cons_pkt hc]) hg1 he
-        exact hcd (List.cons.inj this).1
-    refine .mk (.inr (.inl rfl)) hf.val ?_ (fun c s hc => ?_) (fun c s' hc => ?_)
-    · rw [mark_kid, set_kid, dest_cons, upd_ne _ _ hbp, ← hf.kid]
-      funext c; by_cases hc : c = d
-      · subst hc; simp [kid_pkt ht]
-      · simp [upd_ne _ _ hc]
-    · by_cases hcd : c = d
-      · subst hcd; rw [hu] at hc; cases hc
-        exact .inl ⟨t', by simp, hrec⟩
-      · simp only [mark_sub, set_sub, upd_ne _ _ hcd]
-        rcases hf.slot hc with ⟨s', h6, h7⟩ | ⟨h6, k, h7, h8⟩
-        · exact .inl ⟨s', h6, low c s s' hcd hc h7⟩
-        · exact .inr ⟨h6, k, hR _ h7, low c s k hcd hc h8⟩
-    · by_cases hcd : c = d
-      · subst hcd; exact ⟨u, hu⟩
-      · simp only [mark_sub, set_sub, upd_ne _ _ hcd] at hc; exact hf.back hc
+    cases l with
+    | nil => simp at hl; subst hl; exact .inl ⟨q, by simp, .inr ⟨rfl, e⟩⟩
+    | cons c l =>
+      obtain ⟨s, h1, h2⟩ := get_cons_some hl
+      rcases hφ _ _ e c s h1 with h3 | h3
+      · exact .inl ⟨r', by rwa [get_cons_pkt h3], .inl ⟨by simp, .rfl⟩⟩
+      · exact .inr ⟨c, l, s, rfl, h3, h2⟩
+  | cons c path ih =>
+    intro q q' e l r' hl
+    obtain ⟨s, s', h1, h2, rfl⟩ := edit_cons e
+    cases l with
+    | nil =>
+      simp at hl; subst hl
+      refine .inl ⟨q, by simp, .inl ⟨by simp, .inr rfl, rfl, ?_, fun d => ?_⟩⟩
+      · rw [mark_kid, set_kid]; funext d; by_cases hd : d = c
+        · subst hd; simp [kid_pkt h1]
+        · simp [upd_ne _ _ hd]
+      · by_cases hd : d = c
+        · subst hd; simp [h1]
+        · simp [upd_ne _ _ hd]
+    | cons d l =>
+      obtain ⟨t, h3, h4⟩ := get_cons_some hl
+      by_cases hd : d = c
+      · subst hd
+        have : s' = t := by simpa using h3
+        subst this
+        rcases ih h2 l r' h4 with ⟨r, h5, h6⟩ | ⟨d', l2, s2, rfl, h5, h6⟩
+        · exact .inl ⟨r, by rwa [get_cons_pkt h1], h6.imp (fun h => ⟨by simpa using h.1, h.2⟩) fun h => ⟨by rw [h.1], h.2⟩⟩
+        · exact .inr ⟨d', l2, s2, rfl, h5, h6⟩
+      · have h3 : q.sub d = .pkt t := (upd_ne q.sub _ hd).symm.trans h3
+        exact .inl ⟨r', by rwa [get_cons_pkt h3], .inl ⟨by simp [hd], .rfl⟩⟩
 
-/-- Nothing has changed. -/
-theorem From.write [DecidableEq α] {N : Nat} {g : Fin n → α} {K : Fin n → Fin n → Bool} (q : Packet n α) :
-    ∀ {b}, (∀ l r, q.get l = some r → r.kid = K (dest b l)) → From N [] g K b q (q.write g b) := by
-  induction q using Packet.ind with
-  | h q ih =>
-    intro b hK
-    obtain ⟨h1, h2, h3, h4⟩ := write_spec (g := g) (x := b) (q := q)
-    refine .mk (h1.imp id .inl) h2 ?_ (fun d s e => ?_) (fun d s' e => ?_)
-    · refine Eq.trans ?_ (hK [] q (by simp))
-      funext d; simp only [Packet.kid, h4 d, write_slot]
-      cases q.sub d <;> rfl
-    · exact .inl ⟨s.write g d, by rw [h4 d, e, write_slot], ih d s e fun l r h => hK (d :: l) r (by rwa [get_cons_pkt e])⟩
-    · rw [h4 d, write_slot] at e
-      split at e
-      · exact ⟨_, by assumption⟩
-      · rename_i h; exact absurd e (h s')
+/-! ## Writing to some of the nodes -/
 
-theorem From.same {k : Nat} {g : Fin n → α} {K : Fin n → Fin n → Bool} (q : Packet n α) :
-    ∀ {b}, (∀ l r, q.get l = some r → r.kid = K (dest b l) ∧ r.val = g (dest b l)) → From k [] g K b q q := by
-  induction q using Packet.ind with
-  | h q ih =>
-    intro b hK
-    have h0 := hK [] q (by simp)
-    exact .mk (.inl rfl) h0.2 h0.1 (fun c s e => .inl ⟨s, e, ih c s e
-      fun l r h => hK (c :: l) r (by rwa [get_cons_pkt e])⟩) (fun _ s e => ⟨s, e⟩)
+section
+variable [DecidableEq α]
+theorem put_slot {S : Fin n → Bool} {g : Fin n → α} {c} {s : Slot n α} : s.put S g c = match s with
+    | .pkt q => .pkt (q.put S g c) | s => s := by cases s <;> simp [Slot.put]
 
-/-- Only the stamps have changed. -/
-theorem From.of_renew {k : Nat} {g : Fin n → α} {K : Fin n → Fin n → Bool} (q : Packet n α) :
-    ∀ {b l}, (∀ l r, q.get l = some r → r.kid = K (dest b l) ∧ r.val = g (dest b l)) →
-      From k [] g K b q (q.renew k l) := by
-  induction q using Packet.ind with
-  | h q ih =>
-    intro b l hK
-    have h0 := hK [] q (by simp)
-    refine .mk (.inr (.inr (by rw [renew_stamp]; exact Nat.le_refl _))) (renew_val.trans h0.2) (renew_kid.trans h0.1)
-      (fun d s e => ?_) (fun d s' e => ?_)
-    · have h2 : ∀ l r, s.get l = some r → r.kid = K (dest d l) ∧ r.val = g (dest d l) :=
-        fun l r h => hK (d :: l) r (by rwa [get_cons_pkt e])
-      rcases renew_sub (k := k) (q := q) (l := l) d with h | ⟨s0, l', _, h, h'⟩
-      · exact .inl ⟨s, h.trans e, .same s h2⟩
-      · rw [e] at h; cases h; exact .inl ⟨_, h', ih d s e h2⟩
-    · rcases renew_sub (k := k) (q := q) (l := l) d with h | ⟨s0, l', _, h, h'⟩
-      · exact ⟨s', h ▸ e⟩
-      · exact ⟨s0, h⟩
+theorem put_spec {S : Fin n → Bool} {g : Fin n → α} {x : Fin n} {q : Packet n α} :
+    (q.put S g x = q ∨ (q.put S g x).stamp = 0) ∧ (q.put S g x).val = (if S x then g x else q.val) ∧
+    (q.put S g x).missing = q.missing ∧ ∀ c, (q.put S g x).sub c = (q.sub c).put S g c := by
+  cases q with | mk v m s f =>
+  rw [Packet.put]
+  by_cases h : (Packet.mk (if S x then g x else v) m s fun c => (f c).put S g c) = .mk v m s f
+  · rw [ite_eq_left h]
+    injection h with h1 _ _ h4
+    exact ⟨.inl rfl, h1.symm, rfl, fun c => (congrFun h4 c).symm⟩
+  · rw [ite_eq_right h]; exact ⟨.inr rfl, rfl, rfl, fun _ => rfl⟩
 
-theorem From.markKids {N : Nat} {R : List (Fin n × Fin n × Packet n α)} {g : Fin n → α} {K : Fin n → Fin n → Bool}
-    {b} {q q' : Packet n α} (h : From N R g K b q q') : From N R g K b q q'.markKids := by
-  refine .mk ?_ (markKids_val.trans h.val) (markKids_kid.trans h.kid) (fun c s e => ?_) (fun c s e => ?_)
-  · rcases markKids_stamp (q := q') with e | e
-    · rw [e]; exact h.stamp
-    · exact .inr (.inl e)
-  · rw [markKids_sub]; exact h.slot e
-  · rw [markKids_sub] at e; exact h.back e
+theorem put_get {S : Fin n → Bool} {g : Fin n → α} {l} : ∀ {x} {q : Packet n α},
+    (q.put S g x).get l = (q.get l).map (·.put S g (dest x l)) := by
+  induction l with
+  | nil => intro x q; simp
+  | cons c l ih =>
+    intro x q
+    rw [get_cons, get_cons, put_spec.2.2.2 c, put_slot]
+    rcases slot_cases (q.sub c) with h | h | ⟨s, h⟩
+    · simp [h]
+    · simp [h]
+    · simp [h, ih]
+
+theorem put_kid {S : Fin n → Bool} {g : Fin n → α} {x} {q : Packet n α} : (q.put S g x).kid = q.kid := by
+  funext d; simp only [Packet.kid, put_spec.2.2.2 d, put_slot]; cases q.sub d <;> rfl
+theorem put_pkt {S : Fin n → Bool} {g : Fin n → α} {x c} {q : Packet n α} :
+    (∃ s, (q.put S g x).sub c = .pkt s) ↔ ∃ s, q.sub c = .pkt s := by
+  rw [put_spec.2.2.2 c, put_slot]; rcases slot_cases (q.sub c) with h | h | ⟨s, h⟩ <;> simp [h]
+
+theorem WF.put {S : Fin n → Bool} {g : Fin n → α} {x} {q : Packet n α} (h : WF x q) : WF x (q.put S g x) := fun l r h1 hm => by
+  rw [put_get] at h1
+  cases h0 : q.get l with
+  | none => rw [h0] at h1; cases h1
+  | some r0 =>
+    rw [h0] at h1; cases h1
+    rw [put_spec.2.2.1] at hm
+    intro l1 r1 c h2 h3
+    rw [put_get] at h2
+    cases h4 : r0.get l1 with
+    | none => rw [h4] at h2; cases h2
+    | some r2 =>
+      rw [h4] at h2; cases h2
+      rw [put_spec.2.2.2 c, put_slot] at h3
+      have h5 : r2.sub c = .null := by
+        rcases slot_cases (r2.sub c) with e | e | ⟨s, e⟩
+        · rw [e] at h3; cases h3
+        · exact e
+        · rw [e] at h3; cases h3
+      obtain ⟨l', r', h6, h7⟩ := h l r0 h0 hm l1 r2 c h4 h5
+      exact ⟨l', _, by rw [put_get, h6]; rfl, h7⟩
+end
 
 theorem markKids_get {q r : Packet n α} {l} (h : q.markKids.get l = some r) :
     ∃ r0, q.get l = some r0 ∧ r.sub = r0.sub ∧ (r = r0 ∨ r.stamp = 0) := by
@@ -705,39 +611,7 @@ theorem markKids_get {q r : Packet n α} {l} (h : q.markKids.get l = some r) :
     rw [markKids_sub] at h1
     exact ⟨r, by rwa [get_cons_pkt h1], rfl, .inl rfl⟩
 
-/-- A place after the edit was there before it.  No packet is added. -/
-theorem edit_back {h : Packet n α → Option (Packet n α)}
-    (hh : ∀ r r', h r = some r' → ∀ c s, r'.sub c = .pkt s → r.sub c = .pkt s) {path} :
-    ∀ {q q' : Packet n α}, q.edit h path = some q' → ∀ l r', q'.get l = some r' →
-      ∃ r, q.get l = some r ∧ ∀ c s', r'.sub c = .pkt s' → ∃ s, r.sub c = .pkt s := by
-  induction path with
-  | nil =>
-    intro q q' e l r' hl
-    rw [edit_nil] at e
-    cases l with
-    | nil => simp at hl; subst hl; exact ⟨q, by simp, fun c s h' => ⟨s, hh _ _ e c s h'⟩⟩
-    | cons c l =>
-      obtain ⟨s, h1, h2⟩ := get_cons_some hl
-      exact ⟨r', by rwa [get_cons_pkt (hh _ _ e c s h1)], fun c s h => ⟨s, h⟩⟩
-  | cons d path ih =>
-    intro q q' e l r' hl
-    obtain ⟨s, s', h1, h2, rfl⟩ := edit_cons e
-    cases l with
-    | nil =>
-      simp at hl; subst hl
-      refine ⟨q, by simp, fun c t h => ?_⟩
-      by_cases hc : c = d
-      · subst hc; exact ⟨s, h1⟩
-      · exact ⟨t, (upd_ne q.sub _ hc).symm.trans h⟩
-    | cons c l =>
-      obtain ⟨t, h3, h4⟩ := get_cons_some hl
-      by_cases hc : c = d
-      · subst hc
-        have : s' = t := by simpa using h3
-        subst this
-        obtain ⟨r, h5, h6⟩ := ih h2 l r' h4
-        exact ⟨r, by rwa [get_cons_pkt h1], h6⟩
-      · have h3 : q.sub c = .pkt t := (upd_ne q.sub _ hc).symm.trans h3
-        exact ⟨r', by rwa [get_cons_pkt h3], fun c s h => ⟨s, h⟩⟩
+theorem markKids_like {q : Packet n α} : Like q q.markKids :=
+  ⟨markKids_stamp, markKids_val, markKids_kid, fun c => by rw [markKids_sub]⟩
 
 end KameDag

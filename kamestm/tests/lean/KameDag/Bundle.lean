@@ -1,6 +1,6 @@
 import KameDag.Local
 /-!
-Proof (6): each step of taking a snapshot and of `bundle()`.  No need to read this; Lean checks it.
+Proof (7): taking a `Snapshot`, and each step of `bundle()`.  No need to read this; Lean checks it.
 -/
 namespace KameDag
 
@@ -40,36 +40,32 @@ theorem det_own {a} {r : Packet n α} (h : (m.link a).content = .own r) : Det m 
 theorem quiet_write (hm : MemInv m g w) (t : Fin k) {a : Fin n} {q q' : Packet n α} (hq : Latest m a q)
     (hstamp : q' = q ∨ q'.stamp = 0) (hsub : q'.sub = q.sub) (hwf : WF a q') (hmi : q'.missing = q.missing)
     (hdet : Det m g a) :
-    MemInv (m.set a (.own q')) (g.write t a m.next false none) (w.setVal a q'.val) ∧
-      ∀ τ, Rely t τ m g (m.set a (.own q')) (g.write t a m.next false none) :=
+    MemInv (m.set a (.own q')) (g.write t a m.next false) (w.setVal a q'.val) ∧
+      ∀ τ, Rely t τ m g (m.set a (.own q')) (g.write t a m.next false) :=
   own_write hm t false hq hstamp (by funext c; simp only [Packet.kid, hsub]) hwf (fun b _ _ => .inl (by rw [hsub])) hdet
-    nofun (fun _ h c s hc => by
-      obtain ⟨h1, h2⟩ := hm.settled a q hq (.inl (hmi ▸ h)) c s (hsub ▸ hc)
-      refine ⟨fun e => ?_, h1, h2⟩
-      subst e; obtain ⟨_, h1⟩ := h1; exact hq.ne_self _ h1)
-    (fun _ b s hl hb => by
-      obtain ⟨⟨q0, h1, h2⟩, h3⟩ := hl q s hq (hsub ▸ hb)
-      cases hq.of_own h1; exact ⟨hmi.trans h2, h3⟩)
+    nofun (fun _ h c s hc => hm.settled a q hq (.inl (hmi ▸ h)) c s (hsub ▸ hc))
+    (fun c s r h1 h2 => hm.slot a q c s r hq (hsub ▸ h1) h2)
     (fun τ _ b s hh => by
       obtain ⟨_, ⟨q0, h3, h4, h5⟩, _⟩ := hh
       cases hq.of_own h3; exact ⟨hmi.trans h4, hsub ▸ h5⟩)
 
 /-- Gives a node its own packet, whose slots may be old from then on. -/
-theorem mark_write (hm : MemInv m g w) (t : Fin k) {a : Fin n} {q : Packet n α} (hq : Latest m a q)
+theorem renew_write (hm : MemInv m g w) (t : Fin k) {a : Fin n} {q : Packet n α} (hq : Latest m a q)
     (hdet : Det m g a) :
-    MemInv (m.set a (.own q.markKids)) (g.write t a m.next true none) w ∧
-      ∀ τ, Rely t τ m g (m.set a (.own q.markKids)) (g.write t a m.next true none) := by
-  have := own_write hm t (q' := q.markKids) true hq markKids_stamp markKids_kid (hm.latest_wf hq).markKids
-    (fun b _ _ => .inl (by rw [markKids_sub])) hdet
-    (fun _ c s hc => by
-      rw [markKids_sub] at hc
-      have h1 := kid_pkt hc
-      refine ⟨markKids_missing h1, ?_⟩
-      unfold Packet.markKids; rw [hasKids_iff.mpr ⟨c, h1⟩]; rfl) nofun nofun
+    MemInv (m.set a (.own q.renewed)) (g.write t a m.next true) w ∧
+      ∀ τ, Rely t τ m g (m.set a (.own q.renewed)) (g.write t a m.next true) := by
+  have hk : ∀ {c s}, q.sub c = .pkt s → q.renewed.missing = true := fun h => hasKids_iff.mpr ⟨_, kid_pkt h⟩
+  have := own_write hm t (q' := q.renewed) true hq (.inr rfl) mark_kid
+    (by
+      cases h : q.hasKids with
+      | true => exact .of_missing h fun c s hc => (hm.latest_wf hq).sub hc
+      | false => exact .no_kids fun c => kid_false.mp (hasKids_false.mp h c))
+    (fun b _ _ => .inl rfl) hdet
+    (fun _ => ⟨rfl, fun c s hc => hk hc⟩) nofun (fun c s r h1 h2 => hm.slot a q c s r hq h1 h2)
     (fun τ _ b s hh => by
       obtain ⟨_, ⟨q0, h3, h4, h5⟩, _⟩ := hh
-      cases hq.of_own h3; exact ⟨markKids_missing (kid_pkt h5), by rw [markKids_sub]; exact h5⟩)
-  rwa [World.setVal_same (markKids_val.trans (hm.val hq))] at this
+      cases hq.of_own h3; exact ⟨hk h5, h5⟩)
+  rwa [World.setVal_same (v := q.renewed.val) (show q.val = _ from hm.val hq)] at this
 
 /-- Writing a node's own packet does not affect a `bundle()` that is collecting. -/
 theorem own_refOK {a p : Fin n} {q : Packet n α} : RefOK τ m g (m.set a (.own q)) p := fun c keep h h' => by
@@ -85,25 +81,16 @@ theorem FrameC.own' {a : Fin n} {q : Packet n α} (hm : MemInv m g w) (hr : Rely
   h.stable hm hr fun _ _ => own_refOK
 
 theorem Away.own {a : Fin n} {q : Packet n α} (hm : MemInv m g w) (hr : Rely t t m g (m.set a (.own q)) g')
-    {F : Frame n α} {c w'} (hF : F.sup.id < m.next) (h : Away t m g F c w') : Away t (m.set a (.own q)) g' F c w' :=
+    {F : Frame n α} {c w'} (hF : FrameC t m g F) (h : Away t m g F c w') : Away t (m.set a (.own q)) g' F c w' :=
   h.stable hm hr hF fun _ _ => own_refOK
-
-theorem Stack.old {tx : Tx n α} {outer : List (Frame n α)} {F2} (h' : F2 ∈ outer) :
-    ∀ {x}, Stack t m g tx x outer → F2.sup.id < m.next := by
-  induction outer with
-  | nil => cases h'
-  | cons F outer ih =>
-    intro x h
-    rcases List.mem_cons.mp h' with rfl | h'
-    · exact h.2.1.old
-    · exact ih h' h.2.2
 
 /-! ## Phase 1 -/
 
 theorem giveUp_inv {tx : Tx n α} {x outer} (h : Stack t m g tx x outer) : PcInv t m g (giveUp tx outer) := by
   cases outer with
-  | nil => trivial
-  | cons F outer => exact h.2
+  | snapshot => trivial
+  | online j => exact h.2.1
+  | bundle F outer => exact h.2
 
 theorem begin_frame {x : Fin n} {w' : Wrap n α} {q : Packet n α} (hq : w'.content = .own q) (hold : w'.id < m.next) :
     FrameC t m g (.begin x w' q) where
@@ -195,13 +182,19 @@ theorem begin_event {tx : Tx n α} {q : Packet n α} : w.after (begin tx q).2 = 
 
 /-- `bundle(x)` succeeds. -/
 theorem bundled_inv (hm : MemInv m g w) {tx : Tx n α} {outer x} {q : Packet n α} (h : Stack t m g tx x outer)
-    (hl : (m.link x).content = .own q) (hf : outer = [] → q.missing = false) (hset : Settled m g x q) :
+    (hl : (m.link x).content = .own q) (hf : outer.inner = false → q.missing = false) (hset : Settled m g x q) :
     PcInv t m g (bundled tx outer x (m.link x) q).1 ∧ w.after (bundled tx outer x (m.link x) q).2 = w := by
   cases outer with
-  | nil =>
+  | snapshot =>
     cases h
     exact ⟨begin_inv fun _ => ⟨hf rfl, hm.latest_wf (.own hl), hm.once (.own hl) (hf rfl)⟩, rfl⟩
-  | cons F outer =>
+  | online j =>
+    obtain ⟨rfl, h1, h2⟩ := h
+    refine ⟨?_, rfl⟩
+    cases tx with
+    | single => exact h1.elim
+    | tree x f total => exact ⟨h1.1, rfl, rfl, h1, h2, hm.old _, hm.latest_wf (.own hl), .inl ⟨hl, fun _ => hset⟩⟩
+  | bundle F outer =>
     exact ⟨⟨h.2.1.take h.1 nofun (hm.old _) fun _ => .of_own hl (hm.latest_wf (.own hl)) hset, h.2.2⟩, rfl⟩
 
 /-! ## Step by step -/
@@ -217,44 +210,31 @@ theorem fine_snapshot (hm : MemInv m g w) {tx : Tx n α} : ∀ ch, Fine t m g w 
       refine fine_same hm (begin_inv fun hs => ?_) rfl
       have hf : q.missing = false := by simpa [hs] using hc
       exact ⟨hf, hm.latest_wf (.own hq), hm.once (.own hq) hf⟩
-    · exact fine_same hm ⟨rfl, hm.old _, .inl ⟨q, hq⟩⟩ rfl
+    · exact fine_same hm ⟨rfl, hm.old _, q, hq⟩ rfl
   · rename_i p keep hl
     refine fine_same hm ⟨trivial, by simp, p, hm.old _, ⟨keep, hl⟩, fun s hs => hm.wf _ s hs, rfl⟩ rfl
 
 theorem fine_enter (hm : MemInv m g w) {tx : Tx n α} {outer x w'}
     (hp : PcInv t m g (.enter tx outer x w')) : ∀ ch, Fine t m g w (step m (.enter tx outer x w') ch) := by
   obtain ⟨hs, hold, hc⟩ := hp
-  have wr : ∀ {r}, Latest m x r → Det m g x → Fine t m g w (some (m.set x (.own r),
-      .collect tx outer (.begin x ((m.set x (.own r)).link x) r), .silent)) := fun {r} h1 h2 => by
-    have hw := quiet_write hm t h1 (.inl rfl) rfl (hm.latest_wf h1) rfl h2
-    rw [World.setVal_same (hm.val h1)] at hw
-    exact fine_write hw ⟨begin_frame (by rw [set_same]) (hw.1.old x), hs.own hm (hw.2 t)⟩ rfl
   intro ch
   cases ch <;> try exact fine_none
   · simp only [step]
     split
     · rename_i i r hl
+      have hl' : (m.link x).content = .own r := by rw [hl]
       split
       · rename_i hr
-        have hl' : (m.link x).content = .own r := by rw [hl]
         have hr : r.missing = false := by simpa using hr
         have := bundled_inv hm hs hl' (fun _ => hr) (hm.settled x r (.own hl') (.inl hr))
         rw [hl] at this
         exact fine_same hm this.1 this.2
       · split
-        · have hl' : (m.link x).content = .own r := by rw [hl]
-          exact wr (.own hl') (det_own hl')
+        · have h1 : Latest m x r := .own hl'
+          have hw := quiet_write hm t h1 (.inl rfl) rfl (hm.latest_wf h1) rfl (det_own hl')
+          rw [World.setVal_same (hm.val h1)] at hw
+          exact fine_write hw ⟨begin_frame (by rw [set_same]) (hw.1.old x), hs.own hm (hw.2 t)⟩ rfl
         · exact fine_none
-    · rename_i i p r hl
-      split
-      · rename_i he
-        have hl' : (m.link x).content = .ref p (some r) := by rw [hl]
-        rcases hc with ⟨r', hc⟩ | ⟨p', r', hc, h⟩
-        · rw [← he, hl'] at hc; cases hc
-        · rw [← he, hl'] at hc; cases hc
-          have h := h he
-          exact wr h.2.1 fun p' keep h' => by rw [hl'] at h'; cases h'; exact h.2.2
-      · exact fine_none
     · exact fine_none
   · exact fine_same hm (giveUp_inv hs) rfl
   · simp only [step]
@@ -270,23 +250,6 @@ theorem fine_disturbed (hm : MemInv m g w) {tx : Tx n α} {outer F}
   split
   · exact fine_same hm hp rfl
   · exact fine_same hm (giveUp_inv hp.2) rfl
-
-theorem fine_reinserted (hm : MemInv m g w) {tx : Tx n α} {outer F c w'}
-    (hp : PcInv t m g (.reinserted tx F outer c w')) :
-    ∀ ch, Fine t m g w (step m (.reinserted tx F outer c w') ch) := by
-  obtain ⟨hF, hs, hk, hd, hn, hold, r, hr⟩ := hp
-  intro ch
-  cases ch <;> try exact fine_none
-  simp only [step]
-  split
-  · rename_i hl
-    refine fine_same hm ⟨⟨hk, hF, hs⟩, hold, .inr ⟨F.node, r, hr, fun he => ?_⟩⟩ rfl
-    obtain ⟨qs, h1, _, _, h3, h4⟩ := hF.now hl
-    have hr' : (m.link c).content = .ref F.node (some r) := by rw [he]; exact hr
-    have hn' : ∀ s, qs.sub c ≠ .pkt s := fun s => h4 c hd ▸ hn s
-    refine ⟨hr', .kept hr' h1 hn', fun r' s h5 h6 => ?_⟩
-    cases h5.det h1; exact absurd h6 (hn' s)
-  · exact fine_same hm (giveUp_inv hs) rfl
 
 theorem fine_collect (hm : MemInv m g w) {tx : Tx n α} {outer F}
     (hp : PcInv t m g (.collect tx outer F)) : ∀ ch, Fine t m g w (step m (.collect tx outer F) ch) := by
@@ -328,14 +291,23 @@ theorem fine_collect (hm : MemInv m g w) {tx : Tx n α} {outer F}
           | false =>
             have hk' := hk; rw [h3] at hk'; rw [kid_false] at hk hk'
             exact .inl (hk.trans hk'.symm))
-        (det_own h1') (fun _ _ _ _ => ⟨rfl, rfl⟩) nofun nofun
+        (det_own h1') (fun _ => ⟨rfl, fun _ _ _ => rfl⟩) nofun
+        (fun c s r hc hr => by
+          have hc : F.new.sub c = .pkt s := hc
+          obtain ⟨w1, _, e2, _, e5, _⟩ := hslot c (kid_pkt hc)
+          rcases e5 with e5 | ⟨_, e5⟩
+          · rcases e2 with ⟨e2, _⟩ | ⟨s', e2, _, e4 | ⟨_, e4⟩⟩
+            · rw [hc] at e2; cases e2
+            · rw [hc] at e2; cases e2; rw [e5, e4] at hr; cases hr; exact .inl rfl
+            · rw [e5, e4] at hr; cases hr
+          · exact .inr e5)
         (fun τ ht b s hh => by
           have hL := hh.latest
           obtain ⟨h5, ⟨q0, h6, _, h7⟩, _, h8⟩ := hh
           cases h1.of_own h6
           refine ⟨rfl, ?_⟩
           obtain ⟨w1, e1, e2, _, e5, _⟩ := hslot b (h3 ▸ kid_pkt h7)
-          have e5 : m.link b = w1 := e5.resolve_right (Nat.lt_asymm (h8 t (Ne.symm ht)))
+          have e5 : m.link b = w1 := e5.eq (.inl (h8 t (Ne.symm ht)))
           rcases e2 with ⟨_, p', keep, e2, e3⟩ | ⟨s1, e2, _⟩
           · rcases h5 with h5 | ⟨_, h5⟩ <;> rw [e5, e2] at h5 <;> cases h5
             exact absurd rfl e3
@@ -350,7 +322,7 @@ theorem fine_collect (hm : MemInv m g w) {tx : Tx n α} {outer F}
         have hcn : c ≠ F.node := link_eq_old hm.old hsm
         obtain ⟨hL, h4⟩ := hsame c w1 hw0 e1 s hsc
         refine ⟨⟨by rw [hsm]; exact h4, ⟨F.new.mark true, by rw [set_same], rfl, hsc⟩, ?_, fun t' ht' => ?_⟩,
-          (e3 s hsc hw0).stable (hw.2 t) hsm hL⟩
+          (e3 s hsc hw0).stable (hw.2 t) hsm⟩
         · rw [opn_on, hw1]; exact hw1o
         · rw [oth_new ht', hw1]; exact hw1o
       · rw [he, set_same]; intro h
@@ -391,7 +363,7 @@ theorem fine_collect (hm : MemInv m g w) {tx : Tx n α} {outer F}
         split
         · rename_i q hq
           split
-          · exact fine_same hm ⟨⟨hk, hF, hs⟩, hm.old _, .inl ⟨q, hq⟩⟩ rfl
+          · exact fine_same hm ⟨⟨hk, hF, hs⟩, hm.old _, q, hq⟩ rfl
           · rename_i hq'
             exact fine_same hm ⟨hF.take hk nofun (hm.old _) fun _ => .of_own hq (hm.latest_wf (.own hq))
               (hm.settled c q (.own hq) (.inl (by simpa using hq'))), hs⟩ rfl
@@ -412,7 +384,7 @@ theorem fine_collect (hm : MemInv m g w) {tx : Tx n α} {outer F}
               have hsl : ∀ s, F.new.sub c ≠ .pkt s := fun s h => hsl s h
               refine fine_same hm ?_ rfl
               split
-              · exact ⟨hF, hs, hk, hnd, hsl, hm.old _, q, hq⟩
+              · exact hdet
               · refine ⟨hF.take hk nofun (hm.old _) fun hl => .of_ref hm hq ?_, hs⟩
                 obtain ⟨qs, h4, _, _, _, h5⟩ := hF.now hl
                 exact .kept hq h4 fun s => h5 c hnd ▸ hsl s
@@ -423,10 +395,10 @@ theorem fine_collect (hm : MemInv m g w) {tx : Tx n α} {outer F}
 omit [DecidableEq α] in
 /-- One CAS of Phase 3. -/
 theorem FrameP.next {F : Frame n α} (hF : FrameP t m g F) {c : Fin n} {x : Content n α}
-    (hr : Rely t t m g (m.set c x) (g.write t c m.next false none))
+    (hr : Rely t t m g (m.set c x) (g.write t c m.next false))
     (hpc : F.node = c → ∀ q, (m.link c).content ≠ .own q)
     (hx : ∀ s, F.new.sub c = .pkt s → ∃ keep, x = .ref F.node keep) :
-    FrameP t (m.set c x) (g.write t c m.next false none) { F with done := upd F.done c true } := by
+    FrameP t (m.set c x) (g.write t c m.next false) { F with done := upd F.done c true } := by
   refine ⟨Nat.lt_succ_of_lt hF.old, fun d w1 h => Nat.lt_succ_of_lt (hF.orgOld d w1 h), hF.own, hF.miss, hF.stamp,
     fun d hkd => ?_⟩
   obtain ⟨w2, f1, f2, f3⟩ := hF.kids d hkd
@@ -435,7 +407,7 @@ theorem FrameP.next {F : Frame n α} (hF : FrameP t m g F) {c : Fin n} {x : Cont
     simp only [upd_ne _ _ hdc] at hd
     rw [set_ne hdc] at hl2
     obtain ⟨hh, hset⟩ := (f3 s hs).1 hd hl2
-    refine ⟨?_, hset.stable hr (set_ne hdc) hh.latest⟩
+    refine ⟨?_, hset.stable hr (set_ne hdc)⟩
     obtain ⟨i1, ⟨q1, i2, i3⟩, i4, i5⟩ := hh
     have hp : F.node ≠ c := fun e => hpc e q1 (e ▸ i2)
     exact ⟨by rw [set_ne hdc]; exact i1, ⟨q1, by rw [set_ne hp]; exact i2, i3⟩, by rw [set_ne hdc, opn_off]; exact i4,
@@ -458,30 +430,28 @@ theorem fine_phase3 (hm : MemInv m g w) {tx : Tx n α} {outer F}
     exact e3
   -- the write after all the children are done
   have fin : F.allDone → m.link F.node = F.sup → ∀ q', q'.sub = F.new.sub → q'.val = F.new.val →
-      (q' = F.new ∨ q'.stamp = 0) → WF F.node q' → (outer = [] → q'.missing = false) →
+      (q' = F.new ∨ q'.stamp = 0) → WF F.node q' → (outer.inner = false → q'.missing = false) →
       Fine t m g w (some (m.set F.node (.own q'),
         (bundled tx outer F.node ((m.set F.node (.own q')).link F.node) q').1,
         (bundled tx outer F.node ((m.set F.node (.own q')).link F.node) q').2)) := by
     intro hd hl q' hsub hval hst hwf' hmi
     have hlo : (m.link F.node).content = .own F.new := by rw [hl]; exact hF.own
     have h1 : Latest m F.node F.new := .own hlo
-    have hkid : ∀ c s, F.new.sub c = .pkt s → c ≠ F.node ∧ (∃ keep, (m.link c).content = .ref F.node keep) ∧
-        g.opn F.node < (m.link c).id := fun c s hc => by
+    have hkid : Settled m g F.node F.new := fun c s hc => by
       obtain ⟨_, _, _, h⟩ := hF.kids c (kid_pkt hc)
       obtain ⟨h2, h3⟩ := (h s hc).2 (hd c (kid_pkt hc)) hl
-      refine ⟨fun e => ?_, h2, Nat.lt_of_le_of_lt (hl ▸ hm.opn F.node) h3⟩
-      obtain ⟨_, h2⟩ := h2; rw [e, hlo] at h2; cases h2
+      exact ⟨h2, Nat.lt_of_le_of_lt (hl ▸ hm.opn F.node) h3⟩
     have hw := own_write hm t (q' := q') false h1 hst (by funext c; simp only [Packet.kid, hsub]) hwf'
       (fun _ _ _ => .inl (by rw [hsub])) (det_own hlo) nofun (fun _ _ c s hc => hkid c s (hsub ▸ hc))
-      (fun _ b s hL hb => absurd (hL _ s h1 (hsub ▸ hb)).2 (Nat.lt_asymm (hkid b s (hsub ▸ hb)).2.2))
+      (fun c s r hc hr => by obtain ⟨⟨_, h2⟩, _⟩ := hkid c s (hsub ▸ hc); rw [hr] at h2; cases h2)
       (fun τ ht b s hh => by
         obtain ⟨_, ⟨q0, h6, _, h7⟩, h8, _⟩ := hh
         cases h1.of_own h6
-        exact absurd h8 (Nat.lt_asymm (hkid b s h7).2.2))
+        exact absurd h8 (Nat.lt_asymm (hkid b s h7).2))
     rw [World.setVal_same (hval.trans (hm.val h1))] at hw
     have := bundled_inv hw.1 (hs.own hm (hw.2 t)) (by rw [set_same]) hmi fun c s hc => by
-      obtain ⟨h2, h3, h4⟩ := hkid c s (hsub ▸ hc)
-      rw [set_ne h2, opn_off]; exact ⟨h3, h4⟩
+      have h2 := hkid c s (hsub ▸ hc)
+      unfold Pinned; rw [set_ne (h2.ne (det_own hlo)), opn_off]; exact h2
     exact fine_write hw this.1 this.2
   intro ch
   cases ch <;> try exact fine_none
@@ -501,7 +471,7 @@ theorem fine_phase3 (hm : MemInv m g w) {tx : Tx n α} {outer F}
       obtain ⟨hk, hnd, horg⟩ := hc
       obtain ⟨w1, e1, e2, e3⟩ := hF.kids c hk
       rw [horg] at e1; cases e1
-      have hout' : ∀ x : Content n α, ∀ F2, F2 ∈ outer → F2.node = F.node → (m.set c x).link F2.node ≠ F2.sup := by
+      have hout' : ∀ x : Content n α, ∀ F2, F2 ∈ outer.frames → F2.node = F.node → (m.set c x).link F2.node ≠ F2.sup := by
         intro x F2 hF2 he h
         by_cases hc : F2.node = c
         · have := hs.old hF2
@@ -510,14 +480,15 @@ theorem fine_phase3 (hm : MemInv m g w) {tx : Tx n α} {outer F}
       rcases e2 with ⟨h1, p', keep', h2, _⟩ | ⟨s, h1, _, h2⟩
       · -- a child with a null slot
         rw [ite_eq_left h1]
-        obtain ⟨hm', hr, hL⟩ := copy_write hm t ⟨p', keep', h2⟩
+        rw [h2]
+        obtain ⟨hm', hr, hL⟩ := copy_write hm t h2
         refine fine_write ⟨hm', hr⟩ ⟨hF.next (hr t) (fun _ q h => by rw [h2] at h; cases h)
           (fun s h => by rw [h1] at h; cases h), hs.stable hm (hr t) fun F2 _ _ _ d keep h3 h4 => ?_, hout' _⟩ rfl
         by_cases hdc : d = c
         · subst hdc
           rw [set_same] at h4
           obtain ⟨r, h5, _⟩ := hm.world d
-          exact ⟨r, hL.mp h5, h5, .inr ⟨_, h4⟩⟩
+          cases h4; exact ⟨r, hL.mp h5, h5, .inr ⟨_, h2⟩⟩
         · exact absurd (set_ne hdc) h3
       · rw [ite_eq_right (by rw [h1]; nofun)]
         obtain ⟨hh, hset⟩ := (e3 s h1).1 hnd rfl
@@ -528,8 +499,8 @@ theorem fine_phase3 (hm : MemInv m g w) {tx : Tx n α} {outer F}
           · have h2' := h2; rw [← e, h6] at h2'; cases h2'
             exact get_ne_self _ _ [] (by rw [get_cons_pkt h8]; simp)
           · rw [← e, h6] at h2; cases h2
-        obtain ⟨hm', hr, _⟩ := ref_write hm t (keep := none) hL (.own h6) h8 (.inl ⟨h6, hpc⟩) (fun _ h => by cases h)
-          hset (h2.imp (fun h => ⟨h, h10⟩) id) (fun _ _ => .inl h9)
+        obtain ⟨hm', hr, _⟩ := ref_write hm t (keep := none) hL (.own h6) h8 (fun _ h => by cases h)
+          hset (h2.imp (fun h => ⟨h, h6, hpc, h9, h10⟩) id) (fun _ _ => .inl h9)
         refine fine_write ⟨hm', hr⟩ ⟨hF.next (hr t) (fun e => absurd e hpc) (fun _ _ => ⟨none, rfl⟩),
           hs.stable hm (hr t) fun F2 hF2 hl2 _ d keep h3 h4 => ?_, hout' _⟩ rfl
         by_cases hdc : d = c
@@ -555,7 +526,7 @@ theorem fine_phase3 (hm : MemInv m g w) {tx : Tx n α} {outer F}
     split
     · rename_i hc
       obtain ⟨hd, hl, ho, _⟩ := hc
-      exact fin hd hl _ rfl rfl (.inl rfl) (.of_missing hF.miss hwf) fun h => absurd h ho
+      exact fin hd hl _ rfl rfl (.inl rfl) (.of_missing hF.miss hwf) fun h => by rw [ho] at h; cases h
     · exact fine_none
 end
 

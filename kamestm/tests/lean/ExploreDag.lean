@@ -7,7 +7,8 @@ Runs `KameDag.step` itself and counts every state it can reach, to be compared w
   none, `12` for 1 and 2).  `-,0,0,12` is a diamond.  No packet of a child has been collected yet.
 * Then one argument for each thread, its transactions separated by `/`.  `t0` adds 1 to every node seen from node 0,
   `m0` writes nothing, `s2` adds 1 to node 2 alone.  `t0` and `m0` take changes after dots:
-  `r12` releases the child 2 of 0 → 1, `i12` inserts 2 under 0 → 1, `w1` reorders the children of 0 → 1.
+  `r12` releases the child 2 of 0 → 1, `i12` inserts 2 under 0 → 1, `o12` does the same online,
+  `w1` reorders the children of 0 → 1, `p23` adds 1 to the nodes 2 and 3 (and fails if one of them cannot be seen).
   The path does not name the root of the transaction (`t0.r1` releases the child 1 of 0).
 * Numbers (the `id` of a wrapper and the `stamp` of a packet) are only ever compared for equality, so states are
   counted with each number replaced by its rank among those in the state.
@@ -42,31 +43,40 @@ def tabC : Content n Nat → Content n Nat
 def tabW (w : Wrap n Nat) : Wrap n Nat := { w with content := tabC w.content }
 def tabF (F : Frame n Nat) : Frame n Nat :=
   { F with sup := tabW F.sup, org := tab (fun c => (F.org c).map tabW), new := tabQ F.new, done := tab F.done }
+def tabJ (j : Job n Nat) : Job n Nat := { j with old := tabQ j.old, new := tabQ j.new }
+def tabO : Caller n Nat → Caller n Nat
+  | .snapshot => .snapshot
+  | .online j => .online (tabJ j)
+  | .bundle F o => .bundle (tabF F) (tabO o)
 def tabL (l : List (Fin n × Wrap n Nat)) := l.map fun (a, w) => (a, tabW w)
 def tabU (u : Unload n Nat) : Unload n Nat :=
   { u with wrap := tabW u.wrap, keep := tabQ u.keep, new := tabQ u.new }
 def tabG : Goal n Nat → Goal n Nat
   | .done => .done
   | .unload u => .unload (tabU u)
+  | .online j => .online (tabJ j)
+  | .attach j w q => .attach (tabJ j) (tabW w) (tabQ q)
 def tabY : Why n Nat → Why n Nat
   | .snapshot tx => .snapshot tx
   | .promote tx => .promote tx
   | .commit tx o x g => .commit tx (tabQ o) (tabQ x) (tabG g)
-  | .collect tx o F c w => .collect tx (o.map tabF) (tabF F) c (tabW w)
+  | .collect tx o F c w => .collect tx (tabO o) (tabF F) c (tabW w)
+  | .online tx j => .online tx (tabJ j)
 def tabV (l : Level n Nat) : Level n Nat := { l with wrap := tabW l.wrap, pkt := tabQ l.pkt }
 def tabE (l : List (Entry n Nat)) := l.map fun e => { e with old := tabW e.old, new := tabQ e.new }
 def tabPc : Pc n Nat → Pc n Nat
-  | .enter tx o x w => .enter tx (o.map tabF) x (tabW w)
-  | .collect tx o F => .collect tx (o.map tabF) (tabF F)
-  | .phase3 tx o F => .phase3 tx (o.map tabF) (tabF F)
-  | .disturbed tx F o => .disturbed tx (tabF F) (o.map tabF)
-  | .reinserted tx F o c w => .reinserted tx (tabF F) (o.map tabF) c (tabW w)
+  | .enter tx o x w => .enter tx (tabO o) x (tabW w)
+  | .collect tx o F => .collect tx (tabO o) (tabF F)
+  | .phase3 tx o F => .phase3 tx (tabO o) (tabF F)
+  | .disturbed tx F o => .disturbed tx (tabF F) (tabO o)
+  | .gather tx j => .gather tx (tabJ j)
+  | .attach tx j w q => .attach tx (tabJ j) (tabW w) (tabQ q)
   | .release tx o x p c q l => .release tx (tabQ o) (tabQ x) p c (tabQ q) l
   | .commit tx o x g => .commit tx (tabQ o) (tabQ x) (tabG g)
   | .unload tx o u => .unload tx (tabQ o) (tabU u)
   | .climb y p => .climb (tabY y) (tabL p)
-  | .check y u o r t => .check (tabY y) (tabV u) (tabE o) (tabE r) (tabL t)
-  | .unbundle y o r u => .unbundle (tabY y) (tabE o) (tabE r) (tabV u)
+  | .check y u r t => .check (tabY y) (tabV u) (tabE r) (tabL t)
+  | .unbundle y r u => .unbundle (tabY y) (tabE r) (tabV u)
   | pc => pc
 
 abbrev Node (n k : Nat) := State n k Nat × (Fin k → Nat)
@@ -106,33 +116,42 @@ def tF (F : Frame n Nat) : Out :=
   ∘ each (fins n) (fun c => match F.org c with | none => num 0 | some w => tW w ∘ num 1)
   ∘ tQ F.new ∘ tW F.sup ∘ num F.node
 def tL (l : List (Fin n × Wrap n Nat)) : Out := many l fun (a, w) => tW w ∘ num a
-def tOps (l : List (Op n)) : Out := num l.length
+def tOps (l : List (Op n Nat)) : Out := num l.length
+def tJ (j : Job n Nat) : Out := many j.path (fun a => num a) ∘ tOps j.ops ∘ num j.c ∘ tQ j.new ∘ tQ j.old
+def tO : Caller n Nat → Out
+  | .snapshot => num 0
+  | .online j => tJ j ∘ num 1
+  | .bundle F o => tO o ∘ tF F ∘ num 2
 def tU (u : Unload n Nat) : Out := many u.path (fun a => num a) ∘ tOps u.ops ∘ tQ u.new ∘ tQ u.keep ∘ tW u.wrap ∘ num u.c ∘ num u.p
 def tG : Goal n Nat → Out
   | .done => num 0
   | .unload u => tU u ∘ num 1
+  | .online j => tJ j ∘ num 2
+  | .attach j w q => tQ q ∘ tW w ∘ tJ j ∘ num 3
 def tY : Why n Nat → Out
   | .snapshot _ => num 0
   | .promote _ => num 1
   | .commit _ o x g => tG g ∘ tQ x ∘ tQ o ∘ num 2
-  | .collect _ o F c w => tW w ∘ num c ∘ tF F ∘ many o tF ∘ num 3
-def tV (l : Level n Nat) : Out := num l.root.toNat ∘ tQ l.pkt ∘ tW l.wrap ∘ num l.node
+  | .collect _ o F c w => tW w ∘ num c ∘ tF F ∘ tO o ∘ num 3
+  | .online _ j => tJ j ∘ num 4
+def tV (l : Level n Nat) : Out := tQ l.pkt ∘ tW l.wrap ∘ num l.node
 def tE (l : List (Entry n Nat)) : Out := many l fun e => tQ e.new ∘ tW e.old ∘ num e.node
 def tPc : Pc n Nat → Out
   | .idle => num 0
   | .snapshot _ => num 1
-  | .enter _ o x w => tW w ∘ num x ∘ many o tF ∘ num 2
-  | .collect _ o F => tF F ∘ many o tF ∘ num 3
-  | .phase3 _ o F => tF F ∘ many o tF ∘ num 4
-  | .disturbed _ F o => tF F ∘ many o tF ∘ num 5
+  | .enter _ o x w => tW w ∘ num x ∘ tO o ∘ num 2
+  | .collect _ o F => tF F ∘ tO o ∘ num 3
+  | .phase3 _ o F => tF F ∘ tO o ∘ num 4
+  | .disturbed _ F o => tF F ∘ tO o ∘ num 5
   | .release _ o x p c q l => tOps l ∘ tQ q ∘ num c ∘ many p (fun a => num a) ∘ tQ x ∘ tQ o ∘ num 6
   | .commit _ o x g => tG g ∘ tQ x ∘ tQ o ∘ num 7
   | .unload _ o u => tU u ∘ tQ o ∘ num 8
   | .climb y p => tL p ∘ tY y ∘ num 9
-  | .check y u o r t => tL t ∘ tE r ∘ tE o ∘ tV u ∘ tY y ∘ num 10
-  | .unbundle y o r u => tV u ∘ tE r ∘ tE o ∘ tY y ∘ num 11
+  | .check y u r t => tL t ∘ tE r ∘ tV u ∘ tY y ∘ num 10
+  | .unbundle y r u => tV u ∘ tE r ∘ tY y ∘ num 11
   | .crashed => num 12
-  | .reinserted _ F o c w => tW w ∘ num c ∘ tF F ∘ many o tF ∘ num 13
+  | .gather _ j => tJ j ∘ num 13
+  | .attach _ j w q => tQ q ∘ tW w ∘ tJ j ∘ num 14
 
 def key (x : Node n k) : ByteArray := Id.run do
   let toks := (each (fins n) (fun a => tW (x.1.mem.link a)) #[] : Array Tok)
@@ -198,7 +217,10 @@ def World.apply (w : World n) : Tx n Nat → World n
       match op.act with
       | .swap => w
       | .release c => w.put p c false
-      | .insert c => w.put p c true
+      | .insert c | .online c => w.put p c true
+      | .write S g =>
+        let see := fun d => if S d then some w.val[d.val]! else none
+        { w with val := ((fins n).map fun d => if S d then g see d else w.val[d.val]!).toArray }
 
 /-- For a node with a complete packet: a child whose packet is in its slot says that it is in the parent, and any
 other child is elsewhere in the packet. -/
@@ -226,8 +248,8 @@ def judge (now : Bool) (m m' : Mem n Nat) (e : Event n Nat) : Bool :=
 
 def showPc : Pc n Nat → String
   | .idle => "idle" | .snapshot _ => "snapshot" | .enter .. => "enter" | .collect .. => "collect"
-  | .phase3 .. => "phase3" | .disturbed .. => "disturbed" | .reinserted .. => "reinserted" | .release .. => "release" | .commit _ _ _ .done => "commit"
-  | .commit .. => "commit(release)" | .unload .. => "unload" | .climb .. => "climb" | .check .. => "check"
+  | .phase3 .. => "phase3" | .disturbed .. => "disturbed" | .gather .. => "gather" | .attach .. => "attach" | .release .. => "release" | .commit _ _ _ .done => "commit"
+  | .commit _ _ _ (.unload _) => "commit(release)" | .commit .. => "commit(online)" | .unload .. => "unload" | .climb .. => "climb" | .check .. => "check"
   | .unbundle .. => "unbundle" | .crashed => "crashed"
 def showCh : Choice n Nat → String
   | .start _ => "start" | .ok => "ok" | .fail => "fail" | .child c => s!"child {c}" | .other => "other" | .collide => "collide"
@@ -299,13 +321,15 @@ def digits (n : Nat) (l : List Char) : Option (List (Fin n)) := l.mapM fun c =>
   let x := c.toNat - '0'.toNat
   if h : x < n then some ⟨x, h⟩ else none
 
-def parseOp (n : Nat) (s : String) : Option (Op n) := do
+def parseOp (n : Nat) (s : String) : Option (Op n Nat) := do
   let c :: r := s.toList | none
   let l ← digits n r
   if c = 'w' then return ⟨l, .swap⟩
   let d ← l.getLast?
   if c = 'r' then return ⟨l.dropLast, .release d⟩
   if c = 'i' then return ⟨l.dropLast, .insert d⟩
+  if c = 'o' then return ⟨l.dropLast, .online d⟩
+  if c = 'p' then return ⟨[], .write l.contains fun v d => (v d).getD 0 + 1⟩
   none
 
 def parseTx (n : Nat) (s : String) : Option (Tx n Nat) := do

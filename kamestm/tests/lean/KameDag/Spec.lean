@@ -28,24 +28,24 @@ noncomputable def World.view (w : World n α) (x : Fin n) : Fin n → Option α 
   fun d => if w.below x d then some (w.val d) else none
 
 /-- The result of one change.  `x` is the root of the transaction. -/
-def Op.apply (x : Fin n) (op : Op n) (kid : Fin n → Fin n → Bool) : Fin n → Fin n → Bool :=
+def Op.apply (x : Fin n) (op : Op n α) (w : World n α) : World n α :=
   let p := dest x op.path
   match op.act with
-  | .insert c => upd kid p (upd (kid p) c true)
-  | .release c => upd kid p (upd (kid p) c false)
-  | .swap => kid
+  | .insert c | .online c => { w with kid := upd w.kid p (upd (w.kid p) c true) }
+  | .release c => { w with kid := upd w.kid p (upd (w.kid p) c false) }
+  | .swap => w
+  | .write S g => { w with val := fun d => if S d then g (fun e => if S e then some (w.val e) else none) d else w.val d }
 
 /-- The result of the changes, done in order. -/
-def applyOps (x : Fin n) : List (Op n) → (Fin n → Fin n → Bool) → Fin n → Fin n → Bool
-  | [], kid => kid
-  | op :: ops, kid => applyOps x ops (op.apply x kid)
+def applyOps (x : Fin n) : List (Op n α) → World n α → World n α
+  | [], w => w
+  | op :: ops, w => applyOps x ops (op.apply x w)
 
 open Classical in
 /-- The result of one transaction. -/
 noncomputable def World.apply (w : World n α) : Tx n α → World n α
   | .tree x f ops =>
-      { val := fun d => if w.below x d then f (w.view x) d else w.val d
-        kid := applyOps x ops w.kid }
+      applyOps x ops { w with val := fun d => if w.below x d then f (w.view x) d else w.val d }
   | .single x f => { w with val := upd w.val x (f (w.val x)) }
 
 /-! ## A whole run -/

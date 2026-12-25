@@ -1091,20 +1091,22 @@ on them:
 
 TLC goes through every state of a fixed number of threads on a fixed tree.
 This proof has no such limits: any number of threads, nodes and transactions,
-any number of parents for each node, and `insert()`, `release()` and `swap()`
-as the program runs.  It shows that
+any number of parents for each node, and `insert()` (online too), `release()`
+and `swap()` as the program runs.  It shows that
 
 - the values and the children of all nodes are always the result of running the
   successful commits one at a time, in order,
 - every snapshot shows one moment after its transaction started,
 - a transaction commits at most once.
 
-It does not cover liveness, negotiation, weak memory (§1), online insertion
-(`insert(tr, node, true)`), or the C++ program itself: the model is a separate
+`KameDag/Paper.lean` there has the invariants of Layer 2 (§3–§5) for the same
+model; the README says which two of them need another form with several parents.
+
+It does not cover liveness, negotiation, weak memory (§1), or the C++ program itself: the model is a separate
 text written from `transaction_impl.h`, as the TLA+ specs are.  The README sets
 it beside the C++ for a person to check.
 
-The model is KAME from 7cf0a4c6f on.  Writing it turned up defects in
+The model is KAME from 28262837b on.  Writing it turned up defects in
 `insert()` and `release()` that the specs of §3–§5 do not show, as they
 leave those details out.  `transaction_insert_release_test` reproduces them
 on the earlier versions.
@@ -1112,7 +1114,7 @@ on the earlier versions.
 ```bash
 cd tests/lean
 lake build      # checks the proof; needs Lean 4.37.1 and no libraries
-./compare.sh    # counts the states of 21 small configurations with Lean and with TLC
+./compare.sh    # counts the states of 38 small configurations with Lean and with TLC
 ```
 
 ---

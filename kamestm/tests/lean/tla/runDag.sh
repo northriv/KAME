@@ -15,6 +15,7 @@ for w in "$@"; do
       a=${op:1}
       case $op in
       w*) ops="$ops, <<\"w\", <<$(commas "$a")>>>>";;
+      p*) ops="$ops, <<\"p\", {$(commas "$a")}>>";;
       *) ops="$ops, <<\"${op:0:1}\", <<$(commas "${a%?}")>>, ${a: -1}>>";;
       esac
     done
