@@ -69,13 +69,20 @@
 //!     order).  bundle() of one parent undid what it had just done for another.
 //!     Also, it took a time exponential in the depth where every node has two parents.
 //!
+//! And one that needs two threads, but only the first of them has to go on:
+//! (O) While a node with three parents is being bundled for a Snapshot, somebody
+//!     releases it from one of them, and moves that parent in and out elsewhere.  The
+//!     Snapshot never ended, although nobody else was there any more: unbundle()
+//!     renewed the ancestors, and only then told that there was nothing to do.
+//!
 //! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
 //! written, (E) by the scenarios below, (F) on 2026-12-25 with the model of hard
 //! links, and (G)-(M) on the same day with that of online insertion.  In the model
 //! with all of them fixed (tests/lean), it is proved that no update is lost and that
 //! every Snapshot is the tree at one moment.  That a Snapshot ends is not a part of
-//! it: (N) was found on 2026-12-25 by random trees.  For (F), (I), (K), (L) and (N),
-//! one thread is enough.
+//! it: (N) was found on 2026-12-25 by random trees, and (O) on the same day while a
+//! proof of that was being prepared.  For (F), (I), (K), (L) and (N), one thread is
+//! enough.
 //!
 //! The others need another thread at one point inside the library.  Every
 //! allocation of the thread under test is such a point here: a scenario runs
@@ -1256,13 +1263,56 @@ static void snapshot_of_shared_nodes() {
     stl_allocations_left = 0;
 }
 
+//! (O)
+static void release_shared_node_in_snapshot() {
+    //1: \a parent stays at the other place, which did end.
+    for(int variant = 0; variant < 2; ++variant) {
+        sweep(variant ? "move a parent of a shared node in a Snapshot" : "release a shared node in a Snapshot", [&](Run &run) {
+            run.variant = variant;
+            Sp root = run.node(), x = run.node(), z = run.node(), y = run.node(),
+                parent = run.node(), elsewhere = run.node(), shared = run.node();
+            parent->insert(shared);
+            y->insert(elsewhere);
+            y->insert(shared);
+            z->insert(shared);
+            x->insert(parent);
+            root->insert(x);
+            root->insert(z);
+            root->insert(y);
+            add(shared, 1);
+            Snapshot( *parent).size();
+            //Begun before the Snapshot, committed in the middle of it.
+            Transaction tr( *parent);
+            if( !parent->release(tr, shared)) {
+                run.expect("release", 0, 1);
+                return;
+            }
+            bool committed = false;
+            stl_allocations_left = 300000;
+            run([&]{ Snapshot( *root).size(); }, [&]{
+                committed = tr.commit();
+                elsewhere->insert(parent);
+                Snapshot( *elsewhere).size();
+                if( !variant)
+                    elsewhere->release(parent);
+            });
+            stl_allocations_left = 0;
+            if( !s_fired)
+                return;
+            add(shared, 1);
+            run.expect_all("shared", shared, {root, y, z}, 2);
+            run.expect("shared, from its former parent", value(parent, shared), committed ? NOT_FOUND : 2);
+        });
+    }
+}
+
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
         abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, insert_online_too_late, insert_online_into_two_parents,
         release_node_inserted_online, put_back_online, insert_online_into_two_parents_at_once, commit_node_inserted_online,
         release_unchanged_node_inserted_online, release_below_node_inserted_online,
         move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle,
-        snapshot_of_shared_nodes};
+        snapshot_of_shared_nodes, release_shared_node_in_snapshot};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))

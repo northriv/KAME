@@ -3460,7 +3460,9 @@ Node<XN>::commit(Transaction<XN> &tr) {
 //      crosses atomic_shared_ptr boundaries (scoped_atomic_view binds
 //      to one atomic).
 //   2. If oldsubpacket was given and doesn't match, return
-//      SUBVALUE_HAS_CHANGED (the transaction must fail).
+//      SUBVALUE_HAS_CHANGED (the transaction must fail).  If the sub-node
+//      has bundle_serial already, return COLLIDED.  Nothing has been
+//      written in both cases.
 //   3. Execute the CAS list from cas_infos bottom-up: each ancestor's
 //      Linkage gets a new PacketWrapper with a copied packet that marks
 //      the child's slot as missing (the child is leaving the bundle).
@@ -3512,6 +3514,12 @@ Node<XN>::unbundle(const int64_t *bundle_serial, Snapshot<XN> &snap,
 
     if(oldsubpacket && ( *newsubpacket != *oldsubpacket))
         return UnbundledStatus::SUBVALUE_HAS_CHANGED;
+
+    //Before the ancestors are renewed: the caller leaves the sub-node where it is.
+    //Else a bundle() that meets a node released by another thread, but with its own
+    //serial, would undo its own work, and begin again for ever.
+    if(status == SnapshotStatus::COLLIDED)
+        return UnbundledStatus::COLLIDED;
 
     // Save root's bundle_serial BEFORE the CAS loop — the loop may
     // move cas_infos entries' new_wrapper via set_view().
@@ -3569,8 +3577,6 @@ Node<XN>::unbundle(const int64_t *bundle_serial, Snapshot<XN> &snap,
             }
         }
     }
-    if(status == SnapshotStatus::COLLIDED)
-        return UnbundledStatus::COLLIDED;
 
     local_shared_ptr<PacketWrapper> newsubwrapper;
     if(oldsubpacket)
