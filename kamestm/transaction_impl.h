@@ -1560,8 +1560,9 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
             local_shared_ptr<Packet> subpacket_new;
             // Pass scope directly — bundle_subpacket uses its view for
             // unbundle/bundle and updates via set_view on success.
+            unsigned int num_detached = 0;
             BundledStatus status = bundle_subpacket(0, var, scope, subpacket_new,
-                tr, tr.m_serial);
+                tr, tr.m_serial, num_detached);
             if(status != BundledStatus::SUCCESS) {
                 continue;
             }
@@ -2645,8 +2646,9 @@ Node<XN>::snapshot(Snapshot<XN> &snapshot, bool multi_nodal,
         // consumes scope's view at entry and restores via set_view on
         // success, so on SUCCESS we can read the post-bundle wrapper
         // through scope->packet().
+        unsigned int num_detached = 0;
         BundledStatus status = const_cast<Node *>(this)->bundle(
-            scope, snapshot, snapshot.m_serial, true);
+            scope, snapshot, snapshot.m_serial, true, num_detached);
         switch (status) {
         case BundledStatus::SUCCESS:
             assert( !scope->packet()->missing());
@@ -2738,7 +2740,7 @@ Node<XN>::bundle_subpacket(ScopedNegotiateLinkage<XN> *supscope_super,
     const shared_ptr<Node> &subnode,
     ScopedNegotiateLinkage<XN> &subscope, local_shared_ptr<Packet> &subpacket_new,
     Snapshot<XN> &snap,
-    int64_t bundle_serial) {
+    int64_t bundle_serial, unsigned int &num_detached) {
     auto &started_time = snap.m_started_time;
     auto &tid_bitset = snap.m_tid_bitset;
 
@@ -2790,6 +2792,8 @@ Node<XN>::bundle_subpacket(ScopedNegotiateLinkage<XN> *supscope_super,
             local_shared_ptr<PacketWrapper> subwrapper_new;
             UnbundledStatus status = unbundle(detect_collision ? &bundle_serial : nullptr, snap,
                 subscope, nullptr, &subwrapper_new, supscope_super);
+            if(detect_collision && (status != UnbundledStatus::COLLIDED))
+                ++num_detached;
             switch(status) {
             case UnbundledStatus::W_NEW_SUBVALUE:
                 // Final CAS in unbundle succeeded → subscope's view
@@ -2813,7 +2817,7 @@ Node<XN>::bundle_subpacket(ScopedNegotiateLinkage<XN> *supscope_super,
         // Recursive bundle on subnode using the caller's subscope.
         // bundle() consumes the view at entry and restores via set_view
         // on SUCCESS (with the new bundled value).
-        BundledStatus status = subnode->bundle(subscope, snap, bundle_serial, false);
+        BundledStatus status = subnode->bundle(subscope, snap, bundle_serial, false, num_detached);
         switch(status) {
         case BundledStatus::SUCCESS:
             break;
@@ -2874,7 +2878,7 @@ template <class XN>
 typename Node<XN>::BundledStatus
 Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
     Snapshot<XN> &snap,
-    int64_t bundle_serial, bool is_bundle_root) {
+    int64_t bundle_serial, bool is_bundle_root, unsigned int &num_detached) {
     // Mark every linkage we tag during this bundle (via tag_as_contender)
     // with op_kind = BUNDLE.  Read side (peer-piggyback) not yet wired —
     // see VERIFICATION.md / paper notes.
@@ -2950,6 +2954,7 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
     }
 
     fast_vector<scoped_atomic_view<PacketWrapper>, 16> subwrappers_org(supscope->packet()->subpackets()->size());
+    int num_recollected = 0; //by the check of num_detached.
 
     for(int retry = 0;; ++retry) {
 #if KAME_STM_NEG_DIAG
@@ -2985,11 +2990,13 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
         local_shared_ptr<PacketList> &subpackets(newpacket->subpackets());
         shared_ptr<NodeList> &subnodes(newpacket->subnodes());
 
+        const bool scope_is_current = (scope.operator->() == supscope.operator->());
+        const unsigned int num_detached_org = num_detached;
         bool missing = false;
         for(unsigned int i = 0; i < subpackets->size(); ++i) {
             shared_ptr<Node> child(( *subnodes)[i]);
             local_shared_ptr<Packet> &subpacket_new(( *subpackets)[i]);
-            for(int child_retry = 0;; ++child_retry) {
+            for(int child_retry = num_recollected;; ++child_retry) {
                 // RAII OnEntry: negotiates child->m_link + tags eagerly
                 // on retry > 0.
                 ScopedNegotiateLinkage<XN> child_scope(
@@ -3001,6 +3008,8 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
                 // (operator== on ref pointer, no atomic op).
                 if(child_scope == subwrappers_org[i]) {
                     child_scope.commit(); //fast path for retry > 0.
+                    if( !subpacket_new || subpacket_new->missing())
+                        missing = true;
                     break;
                 }
                 SerialGenerator::gen(child_scope->m_bundle_serial); //Lamport: advance past sub-node serial.
@@ -3008,7 +3017,7 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
                 // view for unbundle / recursive bundle, eliminating the
                 // previous view_copy + temporary subscope dance.
                 BundledStatus status = bundle_subpacket( &supscope,
-                    child, child_scope, subpacket_new, snap, bundle_serial);
+                    child, child_scope, subpacket_new, snap, bundle_serial, num_detached);
                 switch(status) {
                 case BundledStatus::SUCCESS:
                     break;
@@ -3050,6 +3059,11 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
         // compareAndSetRetain: on success scope transitions to
         // Owned(superwrapper) — scope's view tracks the new m_link
         // value through Phase 3, ready for Phase 4's CAS without reload.
+        if(scope_is_current && (scope.operator->() != supscope.operator->())) {
+            //This bundle() itself has renewed the wrapper, on unbundling a child from here.
+            scope = ScopedNegotiateLinkage<XN>(supernode.m_link, snap, retry,
+                ScopedNegotiateLinkage<XN>::TagMode::OnEntry);
+        }
         if(scope.operator->() != supscope.operator->()) {
             scope.confirm_contention();
             return BundledStatus::DISTURBED;
@@ -3061,6 +3075,17 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
         // Pass copy of superwrapper (still needed for Phase 4).
         supscope.set_view(local_shared_ptr<PacketWrapper>(superwrapper));
 
+        if(num_detached != num_detached_org) {
+            //This bundle() itself has taken a node out of a parent it had not
+            //reached, which may be inside a child collected before that.  Phase 3
+            //would fail.  Collects such children again; the others take the fast path.
+            //Two threads may take nodes back from each other so: the next iteration
+            //tags the children, and then the older transaction goes first.
+            ++num_recollected;
+            scope.commit();
+            continue;
+        }
+
         //--- Phase 3: second checkpoint — CAS each child's Linkage to point back to parent ---
         //  Each bundled_ref is a PacketWrapper holding a back-reference
         //  (bundledBy → parent's m_link) and the child's reverse index.
@@ -3070,10 +3095,12 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
             local_shared_ptr<PacketWrapper> bundled_ref;
             if(( *subpackets)[i])
                 bundled_ref = make_local_shared<PacketWrapper>(m_link, i, bundle_serial);
-            else
+            else if(subwrappers_org[i]->m_bundle_serial != bundle_serial)
                 bundled_ref = make_local_shared<PacketWrapper>( *subwrappers_org[i], bundle_serial);
 
-            assert( !bundled_ref->hasPriority());
+            //Otherwise it has the serial already.  A new wrapper would only make the
+            //other parents in this bundle() collect the child again.
+            assert( !bundled_ref || !bundled_ref->hasPriority());
             //Second checkpoint, the written bundle is valid or not.
             ScopedNegotiateLinkage<XN> childScope(child->m_link, snap, retry,
                 ScopedNegotiateLinkage<XN>::TagMode::OnExit,
@@ -3094,6 +3121,10 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
             {
                 bool child_cas_ok =
                     (childScope.operator->() == subwrappers_org[i].get());
+                if(child_cas_ok && !bundled_ref) {
+                    childScope.commit();
+                    continue;
+                }
                 if(child_cas_ok)
                     child_cas_ok = childScope.compareAndSet(bundled_ref);
                 if(child_cas_ok) {

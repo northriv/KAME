@@ -63,12 +63,19 @@
 //! (M) While a transaction inserts the node, somebody commits to the node by itself.
 //!     Both succeeded, and the write of the latter was lost.
 //!
+//! And one about Snapshots of nodes with several parents, however inserted:
+//! (N) A Snapshot never ended, with nobody else there, for some trees where nodes
+//!     with several parents are below each other (0-2, 3-4, 0-4, 1-4, 0-3, 2-4 in this
+//!     order).  bundle() of one parent undid what it had just done for another.
+//!     Also, it took a time exponential in the depth where every node has two parents.
+//!
 //! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
 //! written, (E) by the scenarios below, (F) on 2026-12-25 with the model of hard
 //! links, and (G)-(M) on the same day with that of online insertion.  In the model
 //! with all of them fixed (tests/lean), it is proved that no update is lost and that
-//! every Snapshot is the tree at one moment.  For (F), (I), (K) and (L), one thread
-//! is enough.
+//! every Snapshot is the tree at one moment.  That a Snapshot ends is not a part of
+//! it: (N) was found on 2026-12-25 by random trees.  For (F), (I), (K), (L) and (N),
+//! one thread is enough.
 //!
 //! The others need another thread at one point inside the library.  Every
 //! allocation of the thread under test is such a point here: a scenario runs
@@ -79,13 +86,18 @@
 #include "transaction.h"
 #include "transaction_impl.h"
 #include "xthread.cpp"
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <memory>
 #include <new>
+#include <random>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 static thread_local long stl_countdown = 0; //0: nobody cuts in.
@@ -102,8 +114,18 @@ static void maybe_cut_in() {
         th.join();
     }
 }
+//! What never ends allocates for ever: it fails here instead of hanging.
+static thread_local long stl_allocations_left = 0; //0: no limit.
+static void check_endless() {
+    if(stl_allocations_left && !--stl_allocations_left) {
+        fprintf(stderr, "FAIL: a Snapshot or a commit does not end\n");
+        fflush(stderr);
+        std::_Exit(1);
+    }
+}
 void *operator new(std::size_t size) {
     maybe_cut_in();
+    check_endless();
     if(void *p = std::malloc(size ? size : 1))
         return p;
     throw std::bad_alloc();
@@ -1069,12 +1091,178 @@ static void insert_cycle() {
     }
 }
 
+//! A tree of nodes 0, 1, ... with what it should look like. Parents have smaller numbers.
+struct SharedTree {
+    explicit SharedTree(int n) : nodes(n), children(n), values(n, 0) {
+        for(auto &&x: nodes)
+            x = make();
+    }
+    std::vector<Sp> nodes;
+    std::vector<std::vector<int>> children;
+    std::vector<long> values;
+    std::string history;
+
+    int size() const {return nodes.size();}
+    bool has(int parent, int child) const {
+        auto &c = children[parent];
+        return std::find(c.begin(), c.end(), child) != c.end();
+    }
+    bool below(int top, int node) const {
+        if(top >= node)
+            return top == node;
+        for(int c: children[top])
+            if(below(c, node))
+                return true;
+        return false;
+    }
+    void insert(int parent, int child, bool online) {
+        log(online ? '+' : '-', parent, child);
+        nodes[parent]->iterate_commit_if([&](Transaction &tr) -> bool {
+            if( !nodes[parent]->insert(tr, nodes[child], online))
+                return false;
+            if(online)
+                tr[ *nodes[child]].m_x += 1;
+            return true;
+        });
+        values[child] += online;
+        children[parent].push_back(child);
+    }
+    void release(int parent, int child) {
+        log('/', parent, child);
+        nodes[parent]->release(nodes[child]);
+        auto &c = children[parent];
+        c.erase(std::find(c.begin(), c.end(), child));
+    }
+    void write(int top, int node) {
+        log('=', top, node);
+        nodes[top]->iterate_commit([&](Transaction &tr) {tr[ *nodes[node]].m_x += 1;});
+        ++values[node];
+    }
+    void check(int top) {
+        log('s', top, top);
+        Snapshot shot( *nodes[top]);
+        std::vector<bool> seen(size());
+        bool ok = true;
+        std::vector<int> todo(1, top);
+        while(todo.size()) {
+            int i = todo.back();
+            todo.pop_back();
+            if(seen[i])
+                continue;
+            seen[i] = true;
+            ok = ok && (shot[ *nodes[i]].m_x == values[i]) && (shot.size(nodes[i]) == int(children[i].size()));
+            for(int j = 0; ok && (j < int(children[i].size())); ++j) {
+                ok = (shot.list(nodes[i])->at(j) == nodes[children[i][j]]);
+                todo.push_back(children[i][j]);
+            }
+        }
+        if( !ok) {
+            fprintf(stderr, "FAIL wrong Snapshot:%s\n", history.c_str());
+            ++s_failures;
+        }
+    }
+private:
+    //Each operation has a limit of its own.
+    void log(char op, int x, int y) {
+        history += ' ' + std::to_string(x) + op + std::to_string(y);
+        stl_allocations_left = 1000000;
+    }
+};
+//! (N)
+static void snapshot_of_shared_nodes() {
+    using Edges = std::vector<std::pair<int, int>>;
+    for(auto &&edges: {
+        Edges{{0, 2}, {3, 4}, {0, 4}, {1, 4}, {0, 3}, {2, 4}},
+        Edges{{1, 4}, {0, 2}, {1, 3}, {3, 4}, {0, 1}, {1, 2}},
+        Edges{{3, 4}, {0, 2}, {0, 4}, {0, 3}, {2, 4}, {1, 3}},
+        Edges{{0, 3}, {3, 4}, {3, 6}, {3, 5}, {5, 6}, {4, 6}},
+        Edges{{0, 1}, {1, 4}, {1, 6}, {1, 2}, {4, 6}, {2, 6}}}) {
+        SharedTree tree(7);
+        for(auto &&e: edges)
+            tree.insert(e.first, e.second, false);
+        for(int i = 0; i < tree.size(); ++i)
+            tree.check(i);
+    }
+    //Every node of a layer is a child of both in the layer above: 2^24 ways to the bottom.
+    {
+        SharedTree tree(50);
+        for(int i = 0; i + 2 < tree.size(); ++i)
+            for(int j = (i | 1) + 1; j <= (i | 1) + 2; ++j)
+                tree.insert(i, j, false);
+        for(int i = 0; i < 4; ++i) {
+            tree.check(i);
+            tree.nodes[49]->iterate_commit([&](Transaction &tr) {tr[ *tree.nodes[49]].m_x += 1;});
+            ++tree.values[49];
+            tree.check(i);
+        }
+    }
+    for(unsigned int seed = 0; seed < 3000; ++seed) {
+        std::mt19937 random(seed);
+        auto below = [&](int n) {return int(random() % n);};
+        const bool insert_only = seed % 2;
+        SharedTree tree(5 + below(6));
+        const int n = tree.size();
+        for(int i = 0; i < n * n * 3 / 2; ++i) {
+            const int parent = below(n - 1), child = parent + 1 + below(n - 1 - parent);
+            const int what = insert_only ? 0 : below(7);
+            if(what == 5)
+                tree.check(below(n));
+            else if(what == 6) {
+                if(tree.below(parent, child))
+                    tree.write(parent, child);
+            }
+            else if( !tree.has(parent, child))
+                tree.insert(parent, child, what == 4);
+            else if(what == 3)
+                tree.release(parent, child);
+        }
+        for(int i = 0; i < n; ++i)
+            tree.check(i);
+    }
+    //Several threads, which take the shared nodes from each other's parents.
+    for(unsigned int seed = 0; seed < 200; ++seed) {
+        std::mt19937 random(seed);
+        SharedTree tree(8);
+        const int n = tree.size();
+        for(int i = 0; i < 40; ++i) {
+            const int parent = random() % (n - 1), child = parent + 1 + random() % (n - 1 - parent);
+            if( !tree.has(parent, child))
+                tree.insert(parent, child, false);
+        }
+        std::vector<std::atomic<long>> written(n);
+        std::vector<std::thread> threads;
+        for(unsigned int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t]{
+                std::mt19937 random(seed * 4 + t);
+                for(int i = 0; i < 100; ++i) {
+                    stl_allocations_left = 100000000;
+                    const int top = random() % n, node = random() % n;
+                    if(tree.below(top, node)) {
+                        tree.nodes[top]->iterate_commit([&](Transaction &tr) {tr[ *tree.nodes[node]].m_x += 1;});
+                        ++written[node];
+                    }
+                    else
+                        Snapshot( *tree.nodes[top]).size();
+                }
+            });
+        }
+        for(auto &&t: threads)
+            t.join();
+        for(int i = 0; i < n; ++i)
+            tree.values[i] = written[i];
+        for(int i = 0; i < n; ++i)
+            tree.check(i);
+    }
+    stl_allocations_left = 0;
+}
+
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
         abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, insert_online_too_late, insert_online_into_two_parents,
         release_node_inserted_online, put_back_online, insert_online_into_two_parents_at_once, commit_node_inserted_online,
         release_unchanged_node_inserted_online, release_below_node_inserted_online,
-        move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle};
+        move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle,
+        snapshot_of_shared_nodes};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))
