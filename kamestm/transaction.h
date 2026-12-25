@@ -130,13 +130,15 @@ public:
     //! The subnode \a var will be storaged in the list of shared_ptr<XN>, NodeList.
     //! \param[in] online_after_insertion If true, \a var can be accessed through \a tr (not appropriate for a shared object).
     //! \return True if succeeded.
-    //! \throw std::invalid_argument if \a var is already in the list of this node.
+    //! \throw std::invalid_argument if \a var is already in the list of this node, or if
+    //!     this node is \a var itself or below it: the tree must not have a cycle.
     //!     Being a child of another node as well is fine.
     //! \sa release(), releaseAll(), swap().
     bool insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion = false);
     //! Adds a hard link to \a var.
     //! The subnode \a var will be storaged in the list of shared_ptr<XN>, NodeList.
-    //! \throw std::invalid_argument if \a var is already in the list of this node.
+    //! \throw std::invalid_argument if \a var is already in the list of this node, or if
+    //!     this node is \a var itself or below it.
     //! \sa release(), releaseAll(), swap().
     void insert(const shared_ptr<XN> &var);
     //! Removes a hard link to \a var from the list, NodeList.
@@ -1531,6 +1533,13 @@ private:
     inline local_shared_ptr<Packet> *forwardLookup(local_shared_ptr<Packet> &superpacket,
         bool copy_branch, int64_t tr_serial, bool set_missing,
         local_shared_ptr<Packet> *upperpacket, int *index) const;
+    //! \return True if \a target is this node or below it, in the lists that the transaction of \a trpacket sees.
+    //! \sa insert().
+    bool leadsTo(const Node &target, const Packet &trpacket) const;
+    //! Same, for the nodes in the list of \a packet.
+    static bool leadsTo(const Packet &packet, const Node &target, const Packet &trpacket);
+    //! finds the packet of this node, if the transaction of \a packet may have changed its list.
+    const Packet *changedPacket(const Packet &packet) const noexcept;
 //	static void fetchSubpackets(std::deque<local_shared_ptr<PacketWrapper> >  &subwrappers,
 //		const local_shared_ptr<Packet> &packet);
     static void eraseSerials(local_shared_ptr<Packet> &packet, int64_t serial,

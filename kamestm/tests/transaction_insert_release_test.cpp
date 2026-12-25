@@ -619,11 +619,98 @@ static void insert_listed_node() {
         }
     }
 }
+//! A node that has the parent below it: insert() throws, and nothing has changed.
+//! The cycle was committed, and the next Snapshot went around it until the stack ended.
+static void insert_cycle() {
+    enum {ITSELF, PARENT, GRANDPARENT, ANOTHER_WAY, CAUGHT_INSIDE, IN_ONE_TRANSACTION, AFTER_A_RELEASE, //These make a cycle.
+        TURNED_AROUND, SHARED, MOVED, NUM};
+    static const char *names[] = {"insert a node into itself", "insert the parent", "insert the parent of the parent",
+        "insert a parent the packet is not in", "insert the parent, catch it inside and commit",
+        "insert two nodes into each other in one transaction", "insert two nodes into each other after a release",
+        "turn a parent and its child around", "insert a shared node", "move a subtree"};
+    for(int variant = 0; variant < 8; ++variant) {
+        const bool from_above = variant & 1, online = variant & 2, bundled = variant & 4;
+        for(int what = 0; what < NUM; ++what) {
+            Run run{names[what], 0};
+            run.variant = variant;
+            //top - {first, leaf, b, a - {b - c, leaf}}: b and leaf have two parents.
+            Sp top = run.node(), first = run.node(), a = run.node(), b = run.node(), c = run.node(), leaf = run.node();
+            const bool joined = (what < IN_ONE_TRANSACTION) || (what == TURNED_AROUND) || (what == SHARED); //b is below a.
+            for(auto &&x: {first, leaf, b, a})
+                top->insert(x);
+            if(joined)
+                a->insert(b);
+            a->insert(leaf);
+            b->insert(c);
+            add(c, 1);
+            if(bundled)
+                Snapshot( *top).size();
+            bool caught = false;
+            auto insert = [&](Transaction &tr, const Sp &to, const Sp &node) -> bool {
+                try {
+                    return to->insert(tr, node, online && (what < IN_ONE_TRANSACTION));
+                }
+                catch(const std::invalid_argument &) {
+                    caught = true;
+                    if(what == CAUGHT_INSIDE)
+                        return true;
+                    throw;
+                }
+            };
+            const Sp &to = (what == ITSELF) ? a : ((what == GRANDPARENT) ? c : ((what == TURNED_AROUND) ? leaf : b));
+            bool committed = false;
+            try {
+                (from_above || (what >= IN_ONE_TRANSACTION) ? top : to)->iterate_commit_if([&](Transaction &tr) -> bool {
+                    caught = false;
+                    tr[ *to].m_x += 10;
+                    switch(what) {
+                    case ITSELF: case PARENT: case GRANDPARENT: case CAUGHT_INSIDE:
+                        return insert(tr, to, a);
+                    case ANOTHER_WAY:
+                        return insert(tr, to, top);
+                    case IN_ONE_TRANSACTION:
+                        return insert(tr, a, b) && insert(tr, b, a);
+                    case AFTER_A_RELEASE: //The nodes behind it are at other places in the list now.
+                        return top->release(tr, first) && insert(tr, a, b) && insert(tr, b, a);
+                    case TURNED_AROUND:
+                        return a->release(tr, leaf) && insert(tr, leaf, a);
+                    case SHARED:
+                        return insert(tr, b, leaf);
+                    default:
+                        return top->release(tr, b) && insert(tr, a, b);
+                    }
+                });
+                committed = true;
+            }
+            catch(const std::invalid_argument &) {
+            }
+            run.expect("caught", caught, what < TURNED_AROUND);
+            run.expect("committed", committed, (what == CAUGHT_INSIDE) || (what >= TURNED_AROUND));
+            add(c, 1);
+            add(leaf, 1);
+            const bool b_in_a = joined || (what == MOVED), leaf_in_a = (what != TURNED_AROUND);
+            const long done = committed ? 10 : 0;
+            run.expect("children of top", Snapshot( *top).size(), (what == MOVED) ? 3 : 4);
+            run.expect("children of a", Snapshot( *a).size(), b_in_a + leaf_in_a);
+            run.expect("children of b", Snapshot( *b).size(), (what == SHARED) ? 2 : 1);
+            run.expect("children of c", Snapshot( *c).size(), 0);
+            run.expect("children of leaf", Snapshot( *leaf).size(), leaf_in_a ? 0 : 1);
+            run.expect_all("a", a, {top}, (to == a) ? done : 0);
+            run.expect_all("b", b, {top}, (to == b) ? done : 0);
+            run.expect_all("c", c, {top, b}, 2 + ((to == c) ? done : 0));
+            run.expect_all("leaf", leaf, {top}, 1 + ((to == leaf) ? done : 0));
+            run.expect("c from a", value(a, c), b_in_a ? 2 : NOT_FOUND);
+            run.expect("leaf from a", value(a, leaf), leaf_in_a ? 1 : NOT_FOUND);
+            run.expect("leaf from b", value(b, leaf), (what == SHARED) ? 1 : NOT_FOUND);
+            run.expect("a from leaf", value(leaf, a), leaf_in_a ? NOT_FOUND : 0);
+        }
+    }
+}
 
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
         abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, release_below_node_inserted_online, move_and_write,
-        release_beside_hard_link, insert_listed_node};
+        release_beside_hard_link, insert_listed_node, insert_cycle};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))

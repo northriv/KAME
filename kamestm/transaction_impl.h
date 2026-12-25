@@ -1421,6 +1421,68 @@ private:
 };
 
 //=============================================================================
+// leadsTo() — would inserting this node below target make a cycle?
+//
+// A cycle can only come from an insert() of a node that has the parent below
+// it, so insert() walks down from the node.  There is usually nothing to walk:
+// a new node has no children, or its own few.
+//
+// The lists are those the transaction sees.  Its own packets differ from the
+// live ones only where it has changed a list, and every packet from its root to
+// such a list is `missing`: changedPacket() looks nowhere else, as a scan of the
+// whole tree (forwardLookup()) for each node would be slow from a large root.
+//
+// Two transactions that insert two nodes into each other at the same time do
+// not see each other, and both may commit.
+//=============================================================================
+template <class XN>
+const typename Node<XN>::Packet *
+Node<XN>::changedPacket(const Packet &packet) const noexcept {
+    if( &packet.node() == this)
+        return &packet;
+    if(packet.missing()) {
+        for(int i = 0; i < packet.size(); ++i) {
+            if(auto &subpacket = ( *packet.subpackets())[i])
+                if(auto *found = changedPacket( *subpacket))
+                    return found;
+        }
+    }
+    return nullptr;
+}
+template <class XN>
+bool
+Node<XN>::leadsTo(const Packet &packet, const Node &target, const Packet &trpacket) {
+    for(int i = 0; i < packet.size(); ++i) {
+        const Node &child( *( *packet.subnodes())[i]);
+        auto &subpacket = ( *packet.subpackets())[i];
+        if(subpacket && !packet.missing()) {
+            if(( &child == &target) || leadsTo( *subpacket, target, trpacket))
+                return true;
+        }
+        else if(child.leadsTo(target, trpacket))
+            return true;
+    }
+    return false;
+}
+template <class XN>
+bool
+Node<XN>::leadsTo(const Node &target, const Packet &trpacket) const {
+    if(this == &target)
+        return true;
+    if(auto *changed = changedPacket(trpacket))
+        return leadsTo( *changed, target, trpacket);
+    local_shared_ptr<Packet> packet;
+    {
+        scoped_atomic_view<PacketWrapper> wrapper( *m_link);
+        if(wrapper && wrapper->hasPriority()) //as a new node.
+            packet = wrapper->packet();
+    }
+    if( !packet)
+        packet = Snapshot<XN>( *this, false).m_packet; //This node only: nothing is bundled.
+    return leadsTo( *packet, target, trpacket);
+}
+
+//=============================================================================
 // insert() — add a child node to the tree within a transaction
 //   (Comments by Claude Opus — based on source code analysis)
 //
@@ -1435,6 +1497,9 @@ template <class XN>
 bool
 Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion) {
     ScopedLookupMemoInvalidate<XN> _memo_guard(tr);
+    //In a cycle bundle() would go around until the stack ends.
+    if(var->leadsTo( *this, *tr.m_packet))
+        throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
     //Two slots for the same linkage could never be bundled: a Snapshot would not end.
     if(packet->size() && (std::find(packet->subnodes()->begin(), packet->subnodes()->end(), var) != packet->subnodes()->end()))

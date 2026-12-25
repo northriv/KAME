@@ -106,8 +106,9 @@ Left out:
 
 - online insertion, `insert(tr, node, true)`, and `eraseSerials`,
 - the order of children (`swap()` only sets `missing`), and the destruction of nodes,
-- cycles.  The model does not forbid them, but do not make one: `insert()` does not check, and a
-  snapshot of a cycle crashed when tried.
+- cycles.  The model does not forbid them.  In the C++, `insert()` throws an exception instead of making one,
+  which for the model is a transaction that ends without a commit; [Limits](../../README.md#limits) has the
+  one case that gets past it.
 
 ## 4. Defects found on the way
 
