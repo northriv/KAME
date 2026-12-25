@@ -1742,7 +1742,10 @@ local_shared_ptr<T, reflocal_var_t>::reset() noexcept {
         return;
     }
     // decreases global reference counter.
-    if(unique()) {
+    // With no weak references, a count of 1 is ours for good: nobody else can
+    // add to it, and an atomic decrement is not needed.  With them, lock() of
+    // another thread may add 1 between unique() and the store.
+    if( !atomic_shared_ptr_base<T, uintptr_t, reflocal_var_t>::Traits::has_weak && unique()) {
         pref->refcnt.store(0, std::memory_order_relaxed);
         this->deleter(pref);
     }
