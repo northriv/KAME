@@ -152,8 +152,8 @@ namespace Transactional {
 //!     commit / bundle / Node::snapshot retry-loop sites.
 //!   - **OnExit**: never tag at ctor.  Tag at dtor when not committed
 //!     and `m_should_tag` (retry > 0).  Lazy — leaves `commit()` and
-//!     retry==0 fast-path exits untagged.  Matches insert(online) /
-//!     eraseSerials sites.
+//!     retry==0 fast-path exits untagged.  Matches insert(online) and
+//!     release() sites.
 //!
 //! Retry gating (m_should_tag = retry != 0):
 //!   - `retry >  0`: tag at ctor (OnEntry) or dtor (OnExit).

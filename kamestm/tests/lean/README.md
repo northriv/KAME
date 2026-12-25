@@ -132,7 +132,6 @@ Taken for granted.  If one of these fails, the theorems do not apply:
 
 Left out:
 
-- `eraseSerials`,
 - the order of children (`swap()` only sets `missing`), and the destruction of nodes,
 - cycles.  The model does not forbid them.  In the C++, `insert()` throws an exception instead of making one,
   which for the model is a transaction that ends without a commit; [Limits](../../README.md#limits) has the

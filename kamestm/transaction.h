@@ -1554,8 +1554,6 @@ private:
     //! Intermediate commit: a new packet with the same contents for the root of \a tr.
     static bool renewRoot(Transaction<XN> &tr);
 
-    static void eraseSerials(local_shared_ptr<Packet> &packet, int64_t serial,
-                             Snapshot<XN> &snap);
 protected:
     //! Use \a create().
     Node();
@@ -2274,8 +2272,7 @@ protected:
     //! ScopedLookupMemoInvalidate, and the snapshot-refill entry
     //! (Node::snapshot) clears before replacing m_packet.  The Transaction hit
     //! path additionally checks p->serial() == m_serial so only this
-    //! transaction's clone is returned without a lookup; m_serial is reset
-    //! in place only by eraseSerials() inside release(), which is memo-guarded.
+    //! transaction's clone is returned without a lookup.
     //! Layout note: the tier-0 head (mru / used / cursor) is the FIRST
     //! Snapshot member, so on a miss-dominated commit cycle every memo access
     //! lands on the same cache line as m_packet / m_serial / m_started_time —
@@ -2741,6 +2738,7 @@ private:
         // (same linkages, same contenders). Clearing would reset C=1 on
         // every ++tr, losing adaptive jitter benefit.
         m_messages.clear();
+        m_inserted_online.clear();
         // m_oneup is still held from ctor; nested-safe AcquireOneCount
         // means we must not re-acquire on every retry.
         this->m_packet->node().snapshot( *this, m_multi_nodal);
@@ -2756,6 +2754,20 @@ private:
     // Transaction-specific members below.
     using MessageList = fast_vector<shared_ptr<Message_<Snapshot<XN>>>, 16>;
     MessageList m_messages;
+    //! What this attempt has inserted with \a online_after_insertion: (parent, child).
+    //! release() and a second insert() rely on it. The serial of the child's wrapper
+    //! does not tell it: bundle() stamps it also on a wrapper that the release() of
+    //! another transaction has left there.
+    //! Linkages, not nodes, so that no other node can have the same address.
+    using LinkagePtr = local_shared_ptr<typename Node<XN>::Linkage>;
+    fast_vector<std::pair<LinkagePtr, LinkagePtr>, 2> m_inserted_online;
+    bool hasInsertedOnline(const Node<XN> &parent, const Node<XN> &child) const {
+        for(auto &&x: m_inserted_online) {
+            if((x.first == parent.m_link) && (x.second == child.m_link))
+                return true;
+        }
+        return false;
+    }
     //! Running-slot RAII held BY VALUE (movable, disarm-on-move) — formerly
     //! a std::unique_ptr, which cost one heap allocation per Transaction
     //! (~26 % of a single-node commit's instructions were malloc/free in a

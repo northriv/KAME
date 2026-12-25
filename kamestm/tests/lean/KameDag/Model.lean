@@ -439,7 +439,7 @@ def Act.isOnline (c : Fin n) : Act n α → Bool
   | _ => false
 
 /-- With the changes `rest` still to do, has this transaction already inserted `c` online at the end of `path`?
-The C++ tells by its own serial number in the wrapper of `c`. -/
+The C++ keeps a list of them (`m_inserted_online`). -/
 def Tx.placed : Tx n α → List (Op n α) → List (Fin n) → Fin n → Bool
   | .tree _ _ ops, rest, path, c =>
       (ops.take (ops.length - rest.length)).any fun op => op.act.isOnline c && decide (op.path = path)

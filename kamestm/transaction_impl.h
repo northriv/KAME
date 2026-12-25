@@ -1528,12 +1528,13 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
     //transaction, not in the live tree.  The slot remains null, as without
     //online_after_insertion, and \a var is found at its other place, if any.
     auto is_in_transaction = [&]() -> bool {
+        if(tr.hasInsertedOnline( *this, *var))
+            return true; //and released it.
+        tr.m_inserted_online.emplace_back(m_link, var->m_link);
         {
             scoped_atomic_view<PacketWrapper> wrapper( *var->m_link);
             if(wrapper && wrapper->hasPriority()) //as a new node.
                 return false;
-            if(wrapper && (wrapper->m_bundle_serial == tr.m_serial) && wrapper->packet() && wrapper->bundledBySameAs(m_link))
-                return true; //This transaction has inserted it here once, and released it.
         }
         return var->reverseLookup(tr.m_packet, false, 0, false, nullptr) ||
             var->reverseLookup(tr.m_oldpacket, false, 0, false, nullptr);
@@ -1615,45 +1616,6 @@ Node<XN>::release(const shared_ptr<XN> &var) {
     });
 }
 
-// eraseSerials() — recursively reset all serial markers matching the given
-// serial back to SERIAL_NULL. Called during release() to prevent a released
-// sub-tree's stale serial from causing false collision detection in future
-// transactions.
-template <class XN>
-void
-Node<XN>::eraseSerials(local_shared_ptr<Packet> &packet, int64_t serial,
-                       Snapshot<XN> &snap) {
-    if(packet->size() && packet->subpackets()->m_serial == serial)
-        packet->subpackets()->m_serial = SerialGenerator::SERIAL_NULL;
-    if(packet->payload()->m_serial == serial)
-        packet->payload()->m_serial = SerialGenerator::SERIAL_NULL;
-
-    for(int iter = 0;; ++iter) {
-        // RAII OnExit.
-        ScopedNegotiateLinkage<XN> scope(packet->node().m_link, snap, iter,
-            ScopedNegotiateLinkage<XN>::TagMode::OnExit);
-        if( !scope) continue;  // weak acquire lost — treat as CAS failure
-        // Use scope's internal m_view directly — no separate
-        // scoped_atomic_view on the same linkage needed.  scope-> reads
-        // through m_view; scope.compareAndSet(newwrapper) (1-arg) uses
-        // m_view as the CAS oldr.
-        if(scope->m_bundle_serial != serial) {
-            scope.commit();
-            break;
-        }
-        // unique_ptr: ownership to m_link on success.
-        auto newwrapper = make_local_shared<PacketWrapper>( *scope, SerialGenerator::SERIAL_NULL);
-        if(scope.compareAndSet(newwrapper))
-            break;
-        // RAII tags on continue (iter > 0)
-    }
-    for(int i = 0; i < packet->size(); ++i) {
-        local_shared_ptr<Packet> &subpacket(( *packet->subpackets())[i]);
-        if(subpacket)
-            eraseSerials(subpacket, serial, snap);
-    }
-}
-
 template <class XN>
 void
 Node<XN>::lookupFailure() const {
@@ -1700,17 +1662,18 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                     return false;
                 }
                 if(inserted_online) {
-                    //This transaction has inserted \a var, or a node above it, online:
-                    //nothing hides the packet.  No need to leave it if \a var has it
-                    //already, i.e. inserted here and not changed since.  Whoever takes
-                    //it from there renews this node, and commit() fails.  Not so with a
-                    //packet left there by the release() of another transaction, which
-                    //may be about to replace it: hence the serial.
-                    if( !nullsubwrapper->bundledBySameAs(m_link) || (nullsubwrapper->packet() != *pit) ||
-                        (nullsubwrapper->m_bundle_serial != tr.m_serial)) {
+                    //nothing hides the packet of \a var until the commitment.
+                    //Even if \a var has the same packet: it may be what the release() of
+                    //another transaction has left there, and is about to replace.
+                    if( !tr.hasInsertedOnline( *this, *var))
+                        throw std::invalid_argument("release(): this transaction has inserted a node above it online.");
+                    //No need to leave the packet if \a var has it already, i.e. inserted
+                    //here and not changed since.  Whoever takes it from there renews this
+                    //node, and commit() fails.
+                    if( !nullsubwrapper->bundledBySameAs(m_link) || (nullsubwrapper->packet() != *pit)) {
                         if( !renewRoot(tr))
                             return false; //Somebody has taken it.
-                        throw std::invalid_argument("release(): this transaction has inserted the node online and has changed it, or has inserted a node above it online.");
+                        throw std::invalid_argument("release(): this transaction has inserted the node online and has changed it.");
                     }
                 }
                 else if(nullsubwrapper->hasPriority()) {
@@ -1770,8 +1733,6 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
         //or by the node itself.
         return true;
     }
-
-    eraseSerials(packet, tr.m_serial, tr);
 
     local_shared_ptr<Packet> newpacket(tr.m_packet);
     tr.m_packet = make_local_shared<Packet>( *tr.m_oldpacket);

@@ -75,19 +75,32 @@
 //!     Snapshot never ended, although nobody else was there any more: unbundle()
 //!     renewed the ancestors, and only then told that there was nothing to do.
 //!
+//! And two about a transaction that inserts online and releases.  Both came with the fix
+//! of (G)-(M):
+//! (R) It inserts a node online, releases another child of the same parent, and inserts
+//!     a parent of the first node online.  It failed for ever, with nobody else there:
+//!     release() erased its serial, by which it knew the first node.  Also, it could
+//!     not release the first node again.
+//! (S) Another transaction, still under way, has changed a node and releases it.
+//!     Meanwhile this one inserts the parent online and releases the node, too.  It took
+//!     the node for one that it had inserted itself, and left it alone.  The change of the
+//!     other one became visible, although its commit failed.  Now an exception, as (L).
+//! There is no (P) or (Q) here.
+//!
 //! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
 //! written, (E) by the scenarios below, (F) on 2026-12-25 with the model of hard
 //! links, and (G)-(M) on the same day with that of online insertion.  In the model
 //! with all of them fixed (tests/lean), it is proved that no update is lost and that
 //! every Snapshot is the tree at one moment.  That a Snapshot ends is not a part of
 //! it: (N) was found on 2026-12-25 by random trees, and (O) on the same day while a
-//! proof of that was being prepared.  For (F), (I), (K), (L) and (N), one thread is
-//! enough.
+//! proof of that was being prepared.  (R) was found by comparing the model with this
+//! library, and (S) while a proof was being written that the fix of (R) is right.  For
+//! (F), (I), (K), (L), (N) and (R), one thread is enough.
 //!
 //! The others need another thread at one point inside the library.  Every
 //! allocation of the thread under test is such a point here: a scenario runs
 //! once for each of them, and at that allocation operator new runs the other
-//! thread from start to end.
+//! thread from start to end.  For (S), every deallocation is one, too.
 
 #include "support_standalone.h"
 #include "transaction.h"
@@ -137,8 +150,15 @@ void *operator new(std::size_t size) {
         return p;
     throw std::bad_alloc();
 }
-void operator delete(void *p) noexcept {std::free(p);}
-void operator delete(void *p, std::size_t) noexcept {std::free(p);}
+//! Between the intermediate commit of release() and its last CAS, nothing is allocated.
+static bool s_deletions_too = false;
+static void free_and_maybe_cut_in(void *p) noexcept {
+    std::free(p);
+    if(p && s_deletions_too)
+        maybe_cut_in();
+}
+void operator delete(void *p) noexcept {free_and_maybe_cut_in(p);}
+void operator delete(void *p, std::size_t) noexcept {free_and_maybe_cut_in(p);}
 
 class LongNode : public Transactional::Node<LongNode> {
 public:
@@ -1306,13 +1326,125 @@ static void release_shared_node_in_snapshot() {
     }
 }
 
+//! (R)
+static void release_beside_node_inserted_online() {
+    for(int variant = 0; variant < 4; ++variant) {
+        const bool release_again = variant & 1, is_changed = variant & 2;
+        Run run{"release beside a node inserted online", 0};
+        run.variant = variant;
+        Sp root = run.node(), upper = run.node(), added = run.node(), other = run.node();
+        upper->insert(added);
+        root->insert(other);
+        Snapshot( *upper).size();
+        Snapshot( *root).size();
+        bool committed = false, thrown = false;
+        for(int i = 0; !committed && !thrown && (i < 10); ++i) {
+            Transaction tr( *root);
+            try {
+                if( !root->insert(tr, added, true))
+                    continue;
+                if(is_changed)
+                    tr[ *added].m_x += 1;
+                if( !root->release(tr, other))
+                    continue;
+                if( !(release_again ? root->release(tr, added) : root->insert(tr, upper, true)))
+                    continue;
+                committed = tr.commit();
+            }
+            catch (const std::invalid_argument &) {
+                thrown = true;
+            }
+        }
+        const bool throws = release_again && is_changed; //(I)
+        run.expect("thrown", thrown, throws);
+        run.expect("committed", committed, !throws);
+        const long x = (is_changed && committed) ? 1 : 0;
+        run.expect_all("added", added, {upper}, x);
+        run.expect("added from root", value(root, added), release_again ? NOT_FOUND : x);
+        run.expect("upper from root", value(root, upper), release_again ? NOT_FOUND : 0);
+        run.expect("other from root", value(root, other), throws ? 0 : NOT_FOUND);
+    }
+}
+//! (S) Two others cut in, each at every place: \a at_insert and \a at_release.
+static void release_node_being_released() {
+    static const char *const name = "release a node that another one is releasing";
+    long num_runs = 0, num_thrown = 0, num_failed = 0;
+    s_deletions_too = true;
+    bool in_insert = true;
+    for(long at_insert = 1; in_insert; ++at_insert) {
+        bool in_release = true;
+        for(long at_release = 1; in_release; ++at_release) {
+            Run run{name, at_insert};
+            run.variant = at_release;
+            Sp root = run.node(), upper = run.node(), middle = run.node(), parent = run.node(), child = run.node();
+            parent->insert(child);
+            Snapshot( *parent).size();
+            {
+                //Leaves the packet of \a child at the node.
+                Transaction tr( *parent);
+                parent->release(tr, child);
+            }
+            middle->insert(parent);
+            upper->insert(middle);
+
+            Transaction tr( *root);
+            bool inserted = false, released = false, thrown = false, committed = false, others_committed = false;
+            stl_allocations_left = 300000;
+            run([&]{
+                inserted = root->insert(tr, upper, true);
+            }, [&]{
+                upper->iterate_commit_if([&](Transaction &tr) -> bool {
+                    return upper->release(tr, middle) && upper->insert(tr, child); });
+                add(middle, 1);
+            });
+            in_insert = s_fired;
+            {
+                Transaction others( *middle);
+                others[ *child].m_x = 99;
+                run.at = at_release;
+                run([&]{
+                    released = parent->release(others, child);
+                }, [&]{
+                    if( !inserted)
+                        return;
+                    try {
+                        committed = root->insert(tr, parent, true) && parent->release(tr, child) && tr.commit();
+                    }
+                    catch (const std::invalid_argument &) {
+                        thrown = true;
+                    }
+                });
+                in_release = s_fired;
+                others_committed = released && others.commit();
+            }
+            run.at = at_insert;
+            stl_allocations_left = 0;
+            ++num_runs;
+            num_thrown += thrown;
+            num_failed += !others_committed;
+            const long x = others_committed ? 99 : 0;
+            run.expect_all("child", child, {}, x);
+            run.expect("child from parent", value(parent, child), (others_committed || committed) ? NOT_FOUND : x);
+            if(in_insert)
+                run.expect("child from upper", value(upper, child), x);
+        }
+    }
+    s_deletions_too = false;
+    printf("%s: %ld runs, %ld exceptions, %ld times the other one failed\n", name, num_runs, num_thrown, num_failed);
+    if( !num_thrown || !num_failed) {
+        fprintf(stderr, "FAIL %s: the others hardly ever cut in\n", name);
+        ++s_failures;
+    }
+}
+
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
         abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, insert_online_too_late, insert_online_into_two_parents,
         release_node_inserted_online, put_back_online, insert_online_into_two_parents_at_once, commit_node_inserted_online,
         release_unchanged_node_inserted_online, release_below_node_inserted_online,
         move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle,
-        snapshot_of_shared_nodes, release_shared_node_in_snapshot};
+        snapshot_of_shared_nodes, release_shared_node_in_snapshot,
+        release_beside_node_inserted_online, release_node_being_released};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))
