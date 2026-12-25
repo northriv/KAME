@@ -1195,8 +1195,8 @@ protected:
     //! Single atomic load returning the pointer, the local refcount and (for a
     //! serial type; else 0) the serial.
     struct Tagged { Ref *pref; Refcnt rcnt; uintptr_t ser; };
-    Tagged load_tagged_() const noexcept {
-        auto ref = this->m_ref.load(std::memory_order_relaxed);
+    Tagged load_tagged_(std::memory_order order = std::memory_order_relaxed) const noexcept {
+        auto ref = this->m_ref.load(order);
         return {this->tag_ptr_(ref), this->tag_rcnt_(ref), this->tag_ser_(ref)};
     }
 
@@ -1529,8 +1529,16 @@ private:
     //!
     //! Caller is responsible for setting m_tag_held = false after,
     //! since this function only handles the atomic-state transition.
+    //!
+    //! The load is an acquire for the sake of the fall back.  The thread
+    //! that absorbed our tag added to refcnt with a relaxed fetch_add before
+    //! its CAS (release).  We must see that addition before we read refcnt
+    //! for the shortcut in local_shared_ptr::reset(), or we may read an old
+    //! count of 1 there, and destroy the object while others hold it.  Where
+    //! the tag is released, not promoted, relaxed is enough, as the
+    //! fetch_sub that follows is acq_rel.
     void promote_tagheld_() noexcept {
-        auto [cur_ptr, rcnt_now, ser_now] = m_asp->load_tagged_();
+        auto [cur_ptr, rcnt_now, ser_now] = m_asp->load_tagged_(std::memory_order_acquire);
         if(cur_ptr == m_pref && rcnt_now > 0) {
             // Pre-pay rcnt_now to global: covers all rcnt_now tag
             // holders (us + others present at this moment).  Drain
