@@ -259,6 +259,70 @@ static void test_local_weak_ptr_default_race() {
     assert(objcnt == objcnt_before);
 }
 
+//! Something that tells, outside of itself, that it has been destroyed.
+template <class Base>
+struct Tells : public Base {
+    explicit Tells(std::atomic<bool> &destroyed) : m_destroyed(destroyed) {}
+    ~Tells() { m_destroyed = true; }
+private:
+    std::atomic<bool> &m_destroyed;
+};
+struct NoMarker {};
+
+//! One thread lets go of the last strong reference while another one, that has
+//! no strong reference, makes one by lock().  Either lock() is late and gives
+//! null, or the object lives until that reference is gone too.  reset() used to
+//! read the count (1), then store 0 and destroy; a lock() in between was lost.
+template <class Base>
+static void test_local_weak_ptr_last_reset(const char *name) {
+    printf("test_local_weak_ptr_last_reset, %s\n", name);
+    typedef Tells<Base> X;
+    constexpr int ROUNDS = 300000;
+    std::atomic<int> begun{0}, locked{0}, ended{0};
+    std::atomic<bool> destroyed{false};
+    local_shared_ptr<X> strong;
+    local_weak_ptr<X> weak;
+    std::thread reader([&]() {
+        for(int i = 1; i <= ROUNDS; ++i) {
+            while(begun < i)
+                std::this_thread::yield();
+            while(auto p = weak.lock()) {
+                for(int k = 0; k < 10; ++k) {
+                    if(destroyed || (p.use_count() < 1)) {
+                        fprintf(stderr, "failed: lock() gave an object that was being destroyed, round %d\n", i);
+                        fflush(stderr);
+                        std::_Exit(1);
+                    }
+                }
+                locked = i;
+            }
+            locked = i;
+            ended = i;
+        }
+    });
+    for(int i = 1; i <= ROUNDS; ++i) {
+        destroyed = false;
+        if constexpr (std::is_base_of<atomic_emplaced, X>::value)
+            strong = make_local_shared<X>(destroyed);
+        else
+            strong = local_shared_ptr<X>(new X(destroyed));
+        weak = strong;
+        begun = i;
+        while(locked < i)
+            std::this_thread::yield();
+        for(volatile int k = 0; k < i % 50; k = k + 1) {}
+        strong.reset();
+        while(ended < i)
+            std::this_thread::yield();
+        if( !destroyed) {
+            fprintf(stderr, "failed: never destroyed, round %d\n", i);
+            fflush(stderr);
+            std::_Exit(1);
+        }
+    }
+    reader.join();
+}
+
 //! A move of an atomic_shared_ptr empties the source and leaves the pointer
 //! in the destination, by construction and by assignment, to the same type,
 //! a base and a const one.  It used to copy (the source kept its pointer),
@@ -321,6 +385,8 @@ main(int argc, char **argv)
     test_local_weak_ptr_race();
     test_local_weak_ptr_default();
     test_local_weak_ptr_default_race();
+    test_local_weak_ptr_last_reset<atomic_weakable>("atomic_weakable");
+    test_local_weak_ptr_last_reset<NoMarker>("default");
     test_atomic_move();
     test_self_move();
 

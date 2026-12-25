@@ -87,6 +87,12 @@
 //!     other one became visible, although its commit failed.  Now an exception, as (L).
 //! There is no (P) or (Q) here.
 //!
+//! And one that is not in transaction_impl.h, but in atomic_smart_ptr.h:
+//! (T) A parent is destroyed while others take Snapshots of a node that was its
+//!     child, and look for the parent by the weak pointer in the node's packet.
+//!     local_shared_ptr::reset() read a count of 1, and then stored 0 and destroyed
+//!     the Linkage; a lock() in between was lost, and gave a Linkage that was gone.
+//!
 //! (A)-(D) found on 2026-12-24 while the Lean model of insert() and release() was
 //! written, (E) by the scenarios below, (F) on 2026-12-25 with the model of hard
 //! links, and (G)-(M) on the same day with that of online insertion.  In the model
@@ -94,13 +100,15 @@
 //! every Snapshot is the tree at one moment.  That a Snapshot ends is not a part of
 //! it: (N) was found on 2026-12-25 by random trees, and (O) on the same day while a
 //! proof of that was being prepared.  (R) was found by comparing the model with this
-//! library, and (S) while a proof was being written that the fix of (R) is right.  For
+//! library, and (S) while a proof was being written that the fix of (R) is right.  (T) was
+//! found on the same day by reading, for a proof about the reference counting.  For
 //! (F), (I), (K), (L), (N) and (R), one thread is enough.
 //!
 //! The others need another thread at one point inside the library.  Every
 //! allocation of the thread under test is such a point here: a scenario runs
 //! once for each of them, and at that allocation operator new runs the other
 //! thread from start to end.  For (S), every deallocation is one, too.
+//! For (T), there is no such point: threads just run side by side.
 
 #include "support_standalone.h"
 #include "transaction.h"
@@ -108,10 +116,13 @@
 #include "xthread.cpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <random>
 #include <stdexcept>
@@ -1436,6 +1447,61 @@ static void release_node_being_released() {
         ++s_failures;
     }
 }
+//! (T)
+static void destroy_former_parent() {
+    static const char *const name = "destroy a former parent";
+    using clock = std::chrono::steady_clock;
+    std::mutex mutex;
+    std::condition_variable cond;
+    bool ended = false;
+    //If it goes wrong, it may never end.
+    std::thread watchdog([&]{
+        std::unique_lock<std::mutex> lock(mutex);
+        if( !cond.wait_for(lock, std::chrono::seconds(60), [&]{ return ended; })) {
+            fprintf(stderr, "FAIL %s: does not end\n", name);
+            fflush(stderr);
+            std::_Exit(1);
+        }
+    });
+    Sp child = make();
+    std::atomic<bool> stop{false};
+    std::atomic<long> num_snapshots{0};
+    std::vector<std::thread> readers;
+    for(int i = 0; i < 3; ++i)
+        readers.emplace_back([&]{
+            while( !stop) {
+                Snapshot shot( *child);
+                if(shot[ *child].m_x != 0) {
+                    fprintf(stderr, "FAIL %s: a value nobody wrote\n", name);
+                    fflush(stderr);
+                    std::_Exit(1);
+                }
+                ++num_snapshots;
+            }
+        });
+    long num_parents = 0;
+    for(auto start = clock::now(); clock::now() - start < std::chrono::seconds(3); ++num_parents) {
+        Sp parent = make();
+        parent->insert(child);
+        if(num_parents % 2)
+            Snapshot( *parent).size();
+        parent->release(child);
+    }
+    stop = true;
+    for(auto &&th: readers)
+        th.join();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ended = true;
+    }
+    cond.notify_all();
+    watchdog.join();
+    printf("%s: %ld parents, %ld snapshots\n", name, num_parents, num_snapshots.load());
+    if((num_parents < 100) || (num_snapshots < 100)) {
+        fprintf(stderr, "FAIL %s: hardly anything happened\n", name);
+        ++s_failures;
+    }
+}
 
 int main(int argc, char **argv) {
     static void (*const tests[])() = {insert_after_write, release_twice, release_twice_in_turn, write_below_node_put_back,
@@ -1444,7 +1510,7 @@ int main(int argc, char **argv) {
         release_unchanged_node_inserted_online, release_below_node_inserted_online,
         move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle,
         snapshot_of_shared_nodes, release_shared_node_in_snapshot,
-        release_beside_node_inserted_online, release_node_being_released};
+        release_beside_node_inserted_online, release_node_being_released, destroy_former_parent};
     //An argument picks one of them.
     for(int i = 0; i < int(sizeof(tests) / sizeof(tests[0])); ++i)
         if((argc < 2) || (atoi(argv[1]) == i))
