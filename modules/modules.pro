@@ -45,8 +45,6 @@ SUBDIRS += testdriver\
     twoaxis\
     python
 
-unix: SUBDIRS +=    montecarlo\
-
 counter.depends += charinterface
 dcsourcecore.file = dcsource/core/dcsourcecore.pro
 dcsource.depends += dcsourcecore

@@ -71,7 +71,6 @@ Builds before 8.6.1 carry the double-allocation defect described under 8.6.1 in 
 | **Quantum Design PPMS** | PPMS low-level interface |
 | **NI DAQmx** | Pulser (AO+DO, DO-only, M+S Series), DSO |
 | **Resistance measurement** | Four-terminal with polarity switching; Python-based 4-terminal (simple and multi-current variants) |
-| **Monte Carlo simulation** | Monte Carlo driver |
 
 ---
 
