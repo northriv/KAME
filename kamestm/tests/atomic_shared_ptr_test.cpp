@@ -5,6 +5,7 @@
 #include "support_standalone.h"
 
 #include <stdint.h>
+#include <algorithm>
 #include <thread>
 #include <vector>
 
@@ -323,6 +324,103 @@ static void test_local_weak_ptr_last_reset(const char *name) {
     reader.join();
 }
 
+//! As a wrapper of a node in the STM: it knows its parent by a weak reference.
+struct Parent { long pad[14] = {}; };
+struct Knows : public atomic_countable {
+    Knows() {}
+    explicit Knows(const local_shared_ptr<Parent> &p) : parent(p) {}
+    long replaced = 0;
+    long pad0[31] = {};         //!< not on the cache line of the counter
+    local_weak_ptr<Parent> parent;
+    long pad1[31] = {};
+};
+
+//! One thread replaces what an atomic_shared_ptr points to, and lets go of the
+//! last reference to the parent after that.  The other one takes a view, finds
+//! by lock() that the parent is gone, and then compares the view with the
+//! atomic_shared_ptr by a plain load, as Node::ascendOneLevel() does.  It must
+//! see that it has been replaced.  On weakly ordered CPUs it could see the old
+//! value, when lock() read the count of 0 by a relaxed load only.
+static void test_local_weak_ptr_expired_order() {
+    printf("test_local_weak_ptr_expired_order\n");
+#ifdef NDEBUG
+    constexpr int ROUNDS = 700;
+#else
+    constexpr int ROUNDS = 70;  //!< too slow to hit the window without optimization
+#endif
+    constexpr int N = 1 << 15, GONE = 64, REPEAT = 6;
+    struct alignas(128) Slot { atomic_shared_ptr<Knows> ptr; };
+    std::vector<Slot> slots(N), gone(GONE);
+    std::vector<local_shared_ptr<Parent>> parents(N);
+    for(auto &s : gone) {
+        local_shared_ptr<Parent> p(new Parent);
+        s.ptr = local_shared_ptr<Knows>(new Knows(p));
+    }
+    auto nth = [](int i) { return (int)(i * 7919L % N); };  //!< defeats the prefetcher
+    //! True if the parent is gone and yet the slot looks as it was.
+    auto looks_unchanged = [](Slot &s) {
+        scoped_atomic_view<Knows> view(s.ptr);
+        if( !view || view->replaced || view->parent.lock())
+            return false;
+        return view == s.ptr;
+    };
+    std::atomic<int> begun{0}, ended{0};
+    alignas(128) std::atomic<int> pos{0};
+    alignas(128) long stale = 0;
+    std::thread reader([&]() {
+        for(int r = 1; r <= ROUNDS; ++r) {
+            while(begun < r)
+                std::this_thread::yield();
+            for(int i = 0; i < N; ++i) {
+                //! Nodes released long ago: the CPU learns to expect a null.
+                for(int k = 0; k < REPEAT; ++k)
+                    if( !looks_unchanged(gone[(i * REPEAT + k) % GONE])) {
+                        fprintf(stderr, "failed: lock() gave a parent that is gone\n");
+                        fflush(stderr);
+                        std::_Exit(1);
+                    }
+                int until = std::min(i + r % 3, N);
+                for(int n = 0; pos.load(std::memory_order_relaxed) < until; ++n)
+                    if(n > 10000) std::this_thread::yield();
+                if(looks_unchanged(slots[nth(i)])) ++stale;
+            }
+            ended = r;
+        }
+    });
+    for(int r = 1; r <= ROUNDS; ++r) {
+        std::vector<local_shared_ptr<Knows>> next(N);
+        for(int i = 0; i < N; ++i) {
+            parents[i] = local_shared_ptr<Parent>(new Parent);
+            slots[i].ptr = local_shared_ptr<Knows>(new Knows(parents[i]));
+            next[i] = local_shared_ptr<Knows>(new Knows);
+            next[i]->replaced = 1;
+        }
+        pos = 0;
+        begun = r;
+        for(int i = 0; i < N; ++i) {
+            local_shared_ptr<Parent> parent(std::move(parents[nth(i)]));
+            local_shared_ptr<Knows> x(std::move(next[nth(i)]));
+            {   //! Has the counters in the cache.
+                local_shared_ptr<Parent> p(parent);
+                local_shared_ptr<Knows> y(x);
+            }
+            pos.store(i + 1, std::memory_order_relaxed);
+            for(volatile int k = 0; k < r / 3 % 32; k = k + 1) {}
+            x.swap(slots[nth(i)].ptr);
+            parent.reset();
+        }
+        while(ended < r)
+            std::this_thread::yield();
+        if(stale) {
+            fprintf(stderr, "failed: the parent is gone, but its child looks unchanged, %ld times, round %d\n",
+                stale, r);
+            fflush(stderr);
+            std::_Exit(1);
+        }
+    }
+    reader.join();
+}
+
 //! Counts its destructions, and stays in place for the next use.
 struct Stays : public atomic_countable {
     static std::atomic<long> s_destroyed;
@@ -447,6 +545,7 @@ main(int argc, char **argv)
     test_local_weak_ptr_default_race();
     test_local_weak_ptr_last_reset<atomic_weakable>("atomic_weakable");
     test_local_weak_ptr_last_reset<NoMarker>("default");
+    test_local_weak_ptr_expired_order();
     test_scoped_view_to_local();
     test_atomic_move();
     test_self_move();

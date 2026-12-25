@@ -43,6 +43,7 @@ standalone C11 programs with all `memory_order` annotations exactly matching the
 | `compareAndSwap_` final `fetch_sub` (step 6) | `memory_order_acq_rel` |
 | `release_tag_ref_` fallback `decAndTest` | `memory_order_acq_rel` |
 | `local_shared_ptr::reset` `decAndTest` | `memory_order_acq_rel` |
+| `local_weak_ptr::lock()` (`try_promote`) | CAS `memory_order_acq_rel`; where it finds a count of 0, `memory_order_relaxed` with an acquire fence after it (not in these programs) |
 
 ### Test files
 
@@ -1137,7 +1138,7 @@ timing, memory layout, or compiler-specific behavior.
 
 | Test | Threads | Iterations | What it tests |
 |---|---|---|---|
-| `atomic_shared_ptr_test` | 4 | 400K/thread | `atomic_shared_ptr` scan/CAS/swap/reset under concurrent access; verifies object lifecycle balance (construction = destruction), use_count correctness; `local_weak_ptr::lock()` against `reset()` of the last strong reference, and the conversion of a `scoped_atomic_view` to a `local_shared_ptr`, which the models of Layer 1 leave out |
+| `atomic_shared_ptr_test` | 4 | 400K/thread | `atomic_shared_ptr` scan/CAS/swap/reset under concurrent access; verifies object lifecycle balance (construction = destruction), use_count correctness; `local_weak_ptr::lock()` against `reset()` of the last strong reference, what a thread sees after a `lock()` that gave null, and the conversion of a `scoped_atomic_view` to a `local_shared_ptr`, which the models of Layer 1 leave out |
 | `atomic_queue_test` | 4 | 100K pushes/thread | Lock-free queues (`atomic_queue`, `atomic_pointer_queue`, `atomic_queue_reserved`); verifies no lost/phantom elements, totals match |
 | `atomic_scoped_ptr_test` | 4 | 1M/thread | Atomic unique-pointer swaps and resets; verifies no leaks (destructor/constructor count balance) |
 | `mutex_test` | 8 | 100K lock/unlock/thread | Mutual exclusion correctness; verifies critical section invariant (`g_cnt1` stays balanced) |

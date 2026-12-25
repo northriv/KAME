@@ -171,10 +171,21 @@ struct gref_weak_base_ {
     //! Try to promote weak → strong (`local_weak_ptr::lock()`).  CAS
     //! `refcnt` from N to N+1 iff N > 0.  Returns true if the object is
     //! still alive.
+    //!
+    //! A false is an answer too: the caller learns that the last strong
+    //! reference is gone, and must also see all that was done before it was
+    //! let go (its fetch_sub is a release).  Node::ascendOneLevel() reads the
+    //! child's Linkage again by a plain load after that, and must not find
+    //! the wrapper that was replaced before the parent was destroyed.  Hence
+    //! the fence, which pairs with that fetch_sub.  It is only on this path:
+    //! where the CAS succeeds, its acq_rel does it.
     bool try_promote() noexcept {
         Refcnt cur = refcnt.load(std::memory_order_relaxed);
         for(;;) {
-            if(cur == 0) return false;
+            if(cur == 0) {
+                std::atomic_thread_fence(std::memory_order_acquire);
+                return false;
+            }
             if(refcnt.compare_exchange_weak(cur, cur + 1,
                     std::memory_order_acq_rel, std::memory_order_relaxed))
                 return true;

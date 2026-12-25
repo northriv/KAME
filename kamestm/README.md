@@ -460,7 +460,7 @@ Five layers, from primitive to whole-protocol:
 
 | test | covers |
 |---|---|
-| `atomic_shared_ptr_test` | tagged-pointer `local_shared_ptr` load / store / CAS / swap under contention; `local_weak_ptr::lock()` against the end of the last strong reference; a `scoped_atomic_view` moved into a `local_shared_ptr` while another thread takes over its tag |
+| `atomic_shared_ptr_test` | tagged-pointer `local_shared_ptr` load / store / CAS / swap under contention; `local_weak_ptr::lock()` against the end of the last strong reference, and what is seen after it gave null; a `scoped_atomic_view` moved into a `local_shared_ptr` while another thread takes over its tag |
 | `atomic_scoped_ptr_test` | single-owner scoped pointer + `local_weak_ptr` promotion |
 | `atomic_queue_test` | lock-free MPMC queue |
 | `mutex_test` | the `std::mutex` / `shared_mutex` wrappers |
