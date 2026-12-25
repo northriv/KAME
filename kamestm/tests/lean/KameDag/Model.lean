@@ -10,7 +10,8 @@ then in the slot of one of them, and the others have null in theirs.
 
 The defects of earlier versions are not in the model; the comments say "before ..." where they were.  Of those
 in the table of `README.md`, KAME 8be9434a5 fixed A to D, 7cf0a4c6f F (`Packet.drop`), and 28262837b G to M,
-which are about online insertion, `insert(tr, c, true)`.
+which are about online insertion, `insert(tr, c, true)`.  The model also has the steps that 544e55526 changed
+to make a snapshot end (N).
 `README.md` also lists what the model leaves out or simplifies.
 -/
 namespace KameDag
@@ -355,6 +356,8 @@ inductive Choice (n : Nat) (α : Type) where
   | fail
   /-- Collect the child `c`, or succeed in the CAS on the child `c`. -/
   | child (c : Fin n)
+  /-- In `phase3`, only check that the child `c`, whose slot is null, is as it was when collected. -/
+  | same (c : Fin n)
   /-- Go on another way (no tagging in `enter`, collecting again in `phase3`). -/
   | other
   /-- The child to collect was already in this thread's own `bundle()` (`COLLIDED`).  The C++ tells by a serial
@@ -639,7 +642,14 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
         some (m.set c (if F.new.sub c = .null then (m.link c).content else .ref F.node none),
           .phase3 tx outer { F with done := upd F.done c true }, .silent)
       else none
-  | .phase3 tx outer F, .other =>                         -- collect again
+  -- A child with a null slot that has the serial of this `bundle()` already is not rewritten (before 544e55526 it
+  -- was, for which `bundle()` might not end).  The model does not look at the serial: a thread may do so at any time.
+  | .phase3 tx outer F, .same c =>
+      if F.new.kid c = true ∧ F.done c = false ∧ F.org c = some (m.link c) ∧ F.new.sub c = .null then
+        some (m, .phase3 tx outer { F with done := upd F.done c true }, .silent)
+      else none
+  -- Collect again.  From 544e55526 on, also if Phase 1 has taken a child out of another parent.
+  | .phase3 tx outer F, .other =>
       some (m, .collect tx outer { F with done := fun _ => false }, .silent)
 
   -- Phase 4: clear `missing` if every node of a null slot is somewhere inside.  Give up otherwise.

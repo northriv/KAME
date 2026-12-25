@@ -197,6 +197,9 @@ Phase3(t) ==
                 /\ Put(c, IF F.new.sub[c] = Null THEN [link[c] EXCEPT !.wid = nid] ELSE Ref(F.node, None))
                 /\ UNCHANGED at
                 /\ Goto(t, "phase3", Top(up, [F EXCEPT !.done = @ \cup {c}]))
+          \/ \E c \in Kids(F.new) \ F.done :               \* a null slot: only a check, without writing
+                /\ link[c] = F.org[c] /\ F.new.sub[c] = Null /\ Same
+                /\ Goto(t, "phase3", Top(up, [F EXCEPT !.done = @ \cup {c}]))
           \/ Goto(t, "collect", Top(up, [F EXCEPT !.done = {}])) /\ Same
           \/ GiveUp(t, Tail(up)) /\ Same
 

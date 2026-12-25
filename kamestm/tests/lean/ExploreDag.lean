@@ -252,7 +252,7 @@ def showPc : Pc n Nat → String
   | .commit _ _ _ (.unload _) => "commit(release)" | .commit .. => "commit(online)" | .unload .. => "unload" | .climb .. => "climb" | .check .. => "check"
   | .unbundle .. => "unbundle" | .crashed => "crashed"
 def showCh : Choice n Nat → String
-  | .start _ => "start" | .ok => "ok" | .fail => "fail" | .child c => s!"child {c}" | .other => "other" | .collide => "collide"
+  | .start _ => "start" | .ok => "ok" | .fail => "fail" | .child c => s!"child {c}" | .same c => s!"same {c}" | .other => "other" | .collide => "collide"
   | .leave => "leave"
 mutual
 partial def showQ : Packet n Nat → String
@@ -284,7 +284,7 @@ def explore (kids : Fin n → Fin n → Bool) (progs : Array (Array (Tx n Nat)))
       for t in fins k do
         let prog := progs[t.val]!
         let starts := match prog[x.2 t]? with | some tx => [Choice.start tx] | none => []
-        for ch in starts ++ [.ok, .fail, .other, .collide, .leave] ++ (fins n).map .child do
+        for ch in starts ++ [.ok, .fail, .other, .collide, .leave] ++ (fins n).map .child ++ (fins n).map .same do
           if let some (m', pc', e) := step x.1.mem (x.1.pc t) ch then
             let good := judge (match x.1.pc t with | .check .. => false | _ => true) x.1.mem m' e
             let i' := match e with | .commit _ => upd x.2 t (x.2 t + 1) | _ => x.2

@@ -163,6 +163,7 @@ theorem step_other {pc pc' : Pc n α} {ch e} (hp : PcInv t m g pc) (h : step m p
       · cases h
     · cases h; exact ⟨hist_giveUp, trivial⟩
     · split at h <;> cases h; exact ⟨trivial, trivial⟩
+    · split at h <;> cases h; exact ⟨trivial, trivial⟩
     · cases h; exact ⟨trivial, trivial⟩
     · split at h
       · rename_i hc

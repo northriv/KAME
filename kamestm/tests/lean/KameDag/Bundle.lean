@@ -509,6 +509,19 @@ theorem fine_phase3 (hm : MemInv m g w) {tx : Tx n α} {outer F}
           exact absurd hl2 (hout F2 hF2 this.symm)
         · exact absurd (set_ne hdc) h3
     · exact fine_none
+  · -- Phase 3: a child with a null slot is only checked
+    rename_i c
+    simp only [step]
+    split
+    · rename_i hc
+      obtain ⟨_, _, _, hn⟩ := hc
+      refine fine_same hm ⟨⟨hF.old, hF.orgOld, hF.own, hF.miss, hF.stamp, fun d hkd => ?_⟩, hs, hout⟩ rfl
+      obtain ⟨w1, e1, e2, e3⟩ := hF.kids d hkd
+      refine ⟨w1, e1, e2, fun s hsd => ?_⟩
+      have hdc : d ≠ c := fun e => by
+        subst e; rw [show F.new.sub d = .pkt s from hsd] at hn; cases hn
+      simpa only [upd_ne _ _ hdc] using e3 s hsd
+    · exact fine_none
   · -- collect again
     refine fine_same hm ⟨⟨hF.old, hF.orgOld, ⟨F.new, hF.own, rfl, rfl, fun _ _ => rfl⟩, fun _ _ _ h => (by cases h),
       fun hl c w1 hk _ ho hw1 => ?_⟩, hs⟩ rfl

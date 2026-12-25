@@ -240,6 +240,7 @@ theorem fine_unbundle (hm : MemInv m g w) {why : Why n α} {es me}
   cases ch with
   | start => exact fine_none
   | child => exact fine_none
+  | same => exact fine_none
   | leave => exact fine_none
   | other => exact fine_none
   | fail =>

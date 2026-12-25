@@ -163,6 +163,15 @@ The model has all of them fixed.  All need an `insert()` or a `release()`; a tre
 had them.  G to M need more: a node inserted online that is in use elsewhere already, or one that is released in the
 same transaction.  KAME itself inserts nodes online that it has just created, and none of the seven was seen there.
 
+One more defect was found by random trees, not by the proof, which says nothing about a snapshot ending:
+
+| | When | What happened | Fixed in |
+|---|---|---|---|
+| N | Some trees where nodes with several parents are below each other, such as 0-2, 3-4, 0-4, 1-4, 0-3, 2-4 in this order.  One thread and ordinary `insert()` are enough | A snapshot of node 0 never ends | 544e55526 |
+
+What is left of it: under ThreadSanitizer, with 3 to 6 threads on 12 to 16 nodes with most of the possible links, 2 of
+144 runs stood still for more than 3 seconds.  None of the runs without it did.
+
 Some limitations are no defects, but good to know:
 
 - Suppose `C` is a child of `P1` and `P2`, and its packet is in `P1`.  After `P1->release(tr, C)`, `tr[*C]` throws
