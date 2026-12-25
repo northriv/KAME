@@ -732,7 +732,6 @@ macx {
     modulefiles.files += ../modules/levelmeter/liblevelmeter.$${QMAKE_EXTENSION_SHLIB}
     modulefiles.files += ../modules/lia/liblia.$${QMAKE_EXTENSION_SHLIB}
     modulefiles.files += ../modules/magnetps/libmagnetps.$${QMAKE_EXTENSION_SHLIB}
-    modulefiles.files += ../modules/montecarlo/libmontecarlo.$${QMAKE_EXTENSION_SHLIB}
     modulefiles.files += ../modules/motor/libmotor.$${QMAKE_EXTENSION_SHLIB}
     modulefiles.files += ../modules/networkanalyzer/libnetworkanalyzer.$${QMAKE_EXTENSION_SHLIB}
     modulefiles.files += ../modules/nidaq/libnidaq.$${QMAKE_EXTENSION_SHLIB}

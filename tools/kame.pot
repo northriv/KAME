@@ -1357,7 +1357,6 @@ msgstr ""
 
 #: ../macosx/kame/graph/graphnurlform.cpp:249
 #: ../macosx/modules/dso/core/forms/dsoform.cpp:433
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:262
 #: ../macosx/modules/networkanalyzer/forms/networkanalyzerform.cpp:168
 #: ../macosx/modules/nmr/core/forms/nmrrelaxform.cpp:404
 msgid "DUMP"
@@ -1382,7 +1381,6 @@ msgid "Temp."
 msgstr ""
 
 #: ../macosx/kame/thermometer/forms/caltableform.cpp:118
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:273
 #: ../macosx/modules/tempcontrol/forms/tempcontrolform.cpp:263
 #: ../macosx/modules/tempcontrol/forms/tempcontrolform.cpp:271
 msgid "K"
@@ -1641,7 +1639,6 @@ msgstr ""
 #: ../macosx/modules/magnetps/core/forms/magnetpsform.cpp:228
 #: ../macosx/modules/magnetps/core/forms/magnetpsform.cpp:230
 #: ../macosx/modules/magnetps/core/forms/magnetpsform.cpp:239
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:269
 #: ../macosx/modules/nmr/core/forms/nmrspectrumform.cpp:364
 #: ../macosx/modules/nmr/core/forms/nmrspectrumform.cpp:366
 #: ../macosx/modules/nmr/core/forms/nmrspectrumform.cpp:368
@@ -1687,79 +1684,6 @@ msgstr ""
 
 #: ../macosx/modules/magnetps/core/forms/magnetpsform.cpp:241
 msgid "T/min"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:252
-msgid "MonteCarlo control"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:253
-msgid "Length"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:254
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:256
-msgid "Lattices"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:255
-msgid "Cutoff-Real"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:257
-msgid "Graph-3D"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:258
-msgid "Cutoff-Rec."
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:259
-msgid "2pi/L"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:260
-msgid "Ewald conv. (Alpha)"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:261
-msgid "1/L"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:263
-msgid "Exec"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:264
-msgid "Min. Tests"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:265
-msgid "STEP"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:266
-msgid "Field Direction, x="
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:267
-msgid "Field Direction, z="
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:268
-msgid "Target Field"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:270
-msgid "Min. Flips"
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:271
-msgid "Field Direction, y="
-msgstr ""
-
-#: ../macosx/modules/montecarlo/forms/montecarloform.cpp:272
-msgid "Target Temp."
 msgstr ""
 
 #: ../macosx/modules/networkanalyzer/forms/networkanalyzerform.cpp:167
