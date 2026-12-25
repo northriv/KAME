@@ -323,6 +323,66 @@ static void test_local_weak_ptr_last_reset(const char *name) {
     reader.join();
 }
 
+//! Counts its destructions, and stays in place for the next use.
+struct Stays : public atomic_countable {
+    static std::atomic<long> s_destroyed;
+    static void atomic_intrusive_dispose(Stays *) { ++s_destroyed; }
+    alignas(128) long pad;      //!< one to a cache line
+};
+std::atomic<long> Stays::s_destroyed{0};
+
+//! A scoped_atomic_view is moved into a local_shared_ptr, which is let go at
+//! once, while another thread copies the same atomic_shared_ptr and by that
+//! turns the tag of the view into a count.  Nobody takes the object out of the
+//! atomic_shared_ptr, so it must stay.  On weakly ordered CPUs, the count that
+//! reset() read could be an old 1, when the tag was found gone by a relaxed load.
+static void test_scoped_view_to_local() {
+    printf("test_scoped_view_to_local\n");
+    constexpr int ROUNDS = 6000, N = 8192;
+    struct alignas(128) Slot { atomic_shared_ptr<Stays> ptr; };
+    std::vector<Stays> objs(N);
+    std::vector<Slot> slots(N);
+    std::vector<scoped_atomic_view<Stays>> views(N);
+    std::vector<local_shared_ptr<Stays>> copies(N);
+    std::atomic<int> begun{0}, ended{0};
+    std::thread copier([&]() {
+        for(int r = 1; r <= ROUNDS; ++r) {
+            while(begun < r)
+                std::this_thread::yield();
+            for(int i = 0; i < N; ++i)
+                copies[i] = local_shared_ptr<Stays>(slots[i].ptr);
+            ended = r;
+        }
+    });
+    for(int r = 1; r <= ROUNDS; ++r) {
+        for(int i = 0; i < N; ++i) {
+            objs[i].refcnt = 1;
+            slots[i].ptr = local_shared_ptr<Stays>( &objs[i]);
+        }
+        for(int i = 0; i < N; ++i)
+            views[i] = scoped_atomic_view<Stays>(slots[i].ptr);
+        Stays::s_destroyed = 0;
+        begun = r;
+        for(volatile int k = 0; k < r * 37 % 900; k = k + 1) {}
+        for(int i = 0; i < N; ++i)
+            local_shared_ptr<Stays> p(std::move(views[i]));
+        while(ended < r)
+            std::this_thread::yield();
+        long early = Stays::s_destroyed;
+        for(int i = 0; i < N; ++i) {
+            slots[i].ptr.reset();
+            copies[i].reset();
+        }
+        if(early || (Stays::s_destroyed != N)) {
+            fprintf(stderr, "failed: %ld of %d destroyed while in use, %ld in all, round %d\n",
+                early, N, (long)Stays::s_destroyed, r);
+            fflush(stderr);
+            std::_Exit(1);
+        }
+    }
+    copier.join();
+}
+
 //! A move of an atomic_shared_ptr empties the source and leaves the pointer
 //! in the destination, by construction and by assignment, to the same type,
 //! a base and a const one.  It used to copy (the source kept its pointer),
@@ -387,6 +447,7 @@ main(int argc, char **argv)
     test_local_weak_ptr_default_race();
     test_local_weak_ptr_last_reset<atomic_weakable>("atomic_weakable");
     test_local_weak_ptr_last_reset<NoMarker>("default");
+    test_scoped_view_to_local();
     test_atomic_move();
     test_self_move();
 
