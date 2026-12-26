@@ -1431,6 +1431,8 @@ private:
 // live ones only where it has changed a list, and every packet from its root to
 // such a list is `missing`: changedPacket() looks nowhere else, as a scan of the
 // whole tree (forwardLookup()) for each node would be slow from a large root.
+// That holds for every node on the way, also below a packet that is complete: a
+// node of several parents may be there as it was before this transaction.
 //
 // Two transactions that insert two nodes into each other at the same time do
 // not see each other, and both may commit.
@@ -1456,7 +1458,10 @@ Node<XN>::leadsTo(const Packet &packet, const Node &target, const Packet &trpack
         const Node &child( *( *packet.subnodes())[i]);
         auto &subpacket = ( *packet.subpackets())[i];
         if(subpacket && !packet.missing()) {
-            if(( &child == &target) || leadsTo( *subpacket, target, trpacket))
+            if( &child == &target)
+                return true;
+            auto *changed = child.changedPacket(trpacket);
+            if(leadsTo(changed ? *changed : *subpacket, target, trpacket))
                 return true;
         }
         else if(child.leadsTo(target, trpacket))

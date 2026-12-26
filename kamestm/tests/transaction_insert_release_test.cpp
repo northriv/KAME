@@ -1129,6 +1129,64 @@ static void insert_cycle() {
     }
 }
 
+//! insert() of a node from outside the transaction, whose packet has a node that this
+//! transaction has changed, as it was before.  The way down has to go on in the list the
+//! transaction sees.  Until 2026-12-26 it did not: no exception in this attempt, which
+//! could not commit, and a third insert() could go around the cycle until the stack ended.
+static void insert_cycle_by_way_of_shared_node() {
+    static const char *const name = "insert a node that has the parent below a shared node";
+    for(int variant = 0; variant < 8; ++variant) {
+        const bool deeper = variant & 1, makes_cycle = variant & 2, apart = variant & 4;
+        Run run{name, 0};
+        run.variant = variant;
+        //top - {a, shared, b} and outside - (between -) shared.
+        Sp top = run.node(), a = run.node(), shared = run.node(), b = run.node(),
+            outside = run.node(), between = run.node();
+        for(auto &&x: {a, shared, b})
+            top->insert(x);
+        outside->insert(between);
+        (deeper ? between : outside)->insert(shared);
+        bool caught = false, third = false;
+        {
+            Snapshot shot_top( *top);
+            Snapshot shot_outside( *outside); //has the packet of the shared node now.
+            Transaction tr(shot_top);
+            try {
+                run.expect("first insert", shared->insert(tr, a), true);
+                run.expect("second insert", (makes_cycle ? a : b)->insert(tr, outside), true);
+                if(apart)
+                    Snapshot( *top).size(); //takes the packet of the shared node back.
+                third = !makes_cycle && between->insert(tr, b);
+            }
+            catch(const std::invalid_argument &) {
+                caught = true;
+            }
+            run.expect("caught", caught, true); //without a cycle so far, by the third one.
+            run.expect("third insert", third, false);
+        }
+        run.expect("children of a", Snapshot( *a).size(), 0);
+        run.expect("children of the shared node", Snapshot( *shared).size(), 0);
+        run.expect("children of the node outside", Snapshot( *outside).size(), deeper ? 1 : 2);
+        //In the ordinary loop.
+        caught = false;
+        bool committed = false;
+        try {
+            top->iterate_commit_if([&](Transaction &tr) -> bool {
+                return shared->insert(tr, a) && (makes_cycle ? a : b)->insert(tr, outside);
+            });
+            committed = true;
+        }
+        catch(const std::invalid_argument &) {
+            caught = true;
+        }
+        run.expect("caught in the loop", caught, makes_cycle);
+        run.expect("committed in the loop", committed, !makes_cycle);
+        add(shared, 1);
+        run.expect_all("the shared node", shared, {top, outside}, 1);
+        run.expect("a from the node outside", value(outside, a), committed ? 0 : NOT_FOUND);
+    }
+}
+
 //! A tree of nodes 0, 1, ... with what it should look like. Parents have smaller numbers.
 struct SharedTree {
     explicit SharedTree(int n) : nodes(n), children(n), values(n, 0) {
@@ -1509,6 +1567,7 @@ int main(int argc, char **argv) {
         release_node_inserted_online, put_back_online, insert_online_into_two_parents_at_once, commit_node_inserted_online,
         release_unchanged_node_inserted_online, release_below_node_inserted_online,
         move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle,
+        insert_cycle_by_way_of_shared_node,
         snapshot_of_shared_nodes, release_shared_node_in_snapshot,
         release_beside_node_inserted_online, release_node_being_released, destroy_former_parent};
     //An argument picks one of them.
