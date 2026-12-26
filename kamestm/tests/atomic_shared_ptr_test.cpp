@@ -536,6 +536,41 @@ static void test_self_move() {
     assert(objcnt == objcnt_before);
 }
 
+//! `p = p->m_next` as in a walk along a list, where p is the last to hold the element
+//! it leaves.  Until 2026-12-26 p let the element go before it read m_next, which was
+//! gone by then with all the rest of the list.
+struct Element {
+    explicit Element(int x) : m_x(x) {++s_num;}
+    ~Element() {--s_num;}
+    int m_x;
+    atomic_shared_ptr<Element> m_next;
+    static int s_num;
+};
+int Element::s_num = 0;
+static void test_walk_along_list() {
+    printf("test_walk_along_list\n");
+    enum {LEN = 5};
+    local_shared_ptr<Element> p;
+    for(int i = LEN - 1; i >= 0; --i) {
+        local_shared_ptr<Element> e(new Element(i));
+        e->m_next = p;
+        p = e;
+    }
+    for(int i = 0; i < LEN; ++i) {
+        //Counts first: p must not be used if its element is gone.
+        if((Element::s_num != LEN - i) || !p || (p->m_x != i)) {
+            fprintf(stderr, "failed: %d of %d elements left at element %d\n", Element::s_num, LEN - i, i);
+            fflush(stderr);
+            std::_Exit(1);
+        }
+        p = p->m_next;
+    }
+    if(p || Element::s_num) {
+        fprintf(stderr, "failed: %d elements left after the end\n", Element::s_num);
+        std::_Exit(1);
+    }
+}
+
 int
 main(int argc, char **argv)
 {
@@ -549,6 +584,7 @@ main(int argc, char **argv)
     test_scoped_view_to_local();
     test_atomic_move();
     test_self_move();
+    test_walk_along_list();
 
     std::thread threads[NUM_THREADS];
 

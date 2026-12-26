@@ -813,9 +813,11 @@ public:
         return *this;
     }
     //! \param[in] t The pointer held by this instance is replaced with that of \a t.
+    //! Through a temporary: \a t may be inside the object that this instance is
+    //! the last to hold, as in `p = p->m_next`.  Until 2026-12-26 that object was
+    //! let go first, and \a t was read after it had been destroyed.
     local_shared_ptr &operator=(const atomic_shared_ptr<T> &t) noexcept {
-        this->reset();
-        this->m_ref = reinterpret_cast<TaggedPtr>(t.load_shared_(seen_serial_ptr_()));
+        local_shared_ptr(t).swap( *this);
         return *this;
     }
     //! \param[in] y The pointer held by this instance is replaced with that of \a y.
