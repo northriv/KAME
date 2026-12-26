@@ -1882,7 +1882,16 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
 #endif
         };
 
-        if(sig_C == 1) {
+        // Not past an OLDER peer's Reserved stamp: privilege is the completion
+        // guarantee, and nothing may be immune to it (see the budget above).
+        // The younger then waits below like any other.  An older Tx still
+        // leaves here, with the wake-up: a version that sent it on to
+        // `dt <= 0` below measured ~2 % slower in transaction_dynamic_node_test
+        // (M5 Ultra, 4 and 16 threads); this one, no difference.
+        if((sig_C == 1)
+           && !((NegotiationCounter::signed_diff_us_packed(
+                    started_time, entry_stamp) > 0)
+                && NegotiationCounter::fair_mode_blocks_me(started_time, self))) {
             NegotiationCounter::notify_n_contenders(
                 tid_bitset, 1, preferred_kind_for_wake());
             break;
