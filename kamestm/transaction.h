@@ -1539,8 +1539,9 @@ private:
     //! \param[in,out] superpacket The bundled packet.
     //! \param[in] copy_branch If ture, new packets and packet lists will be copy-created for writing.
     //! \param[in] tr_serial The serial number associated with the transaction.
+    //! \param[out] uppernode The parent, not as an XN: ~Node() comes here by release(), when XN's part has gone.
     inline local_shared_ptr<Packet> *reverseLookup(local_shared_ptr<Packet> &superpacket,
-        bool copy_branch, int64_t tr_serial, bool set_missing, XN** uppernode);
+        bool copy_branch, int64_t tr_serial, bool set_missing, Node **uppernode);
     local_shared_ptr<Packet> &reverseLookup(local_shared_ptr<Packet> &superpacket,
         bool copy_branch, int64_t tr_serial = 0, bool set_missing = false);
     const local_shared_ptr<Packet> &reverseLookup(const local_shared_ptr<Packet> &superpacket) const;

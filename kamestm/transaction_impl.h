@@ -1656,7 +1656,7 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                 //\a var is to be left with the packet of this transaction, which
                 //only the packet of the former parent hides from the others until
                 //the commitment.
-                XN *old_parent = nullptr;
+                Node *old_parent = nullptr;
                 inserted_online = !var->reverseLookup(tr.m_oldpacket, false, 0, false, &old_parent) || (old_parent != this);
                 nullsubwrapper = scoped_atomic_view<PacketWrapper>(
                     *var->m_link,
@@ -1936,7 +1936,7 @@ Node<XN>::forwardLookup(local_shared_ptr<Packet> &superpacket,
 template <class XN>
 inline local_shared_ptr<typename Node<XN>::Packet>*
 Node<XN>::reverseLookup(local_shared_ptr<Packet> &superpacket,
-    bool copy_branch, int64_t tr_serial, bool set_missing, XN **uppernode) {
+    bool copy_branch, int64_t tr_serial, bool set_missing, Node **uppernode) {
     local_shared_ptr<Packet> *foundpacket;
     if( &superpacket->node() == this) {
         foundpacket = &superpacket;
@@ -1957,7 +1957,7 @@ Node<XN>::reverseLookup(local_shared_ptr<Packet> &superpacket,
                 return 0;
         }
         if(uppernode)
-            *uppernode = static_cast<XN*>(&upperpacket->node());
+            *uppernode = &upperpacket->node();
         assert( &( *foundpacket)->node() == this);
     }
     if(copy_branch && (( *foundpacket)->payload()->m_serial != tr_serial)) {
@@ -2031,9 +2031,9 @@ Node<XN>::reverseLookup(const local_shared_ptr<Packet> &superpacket) const {
 template <class XN>
 XN *
 Node<XN>::upperNode(Snapshot<XN> &shot) {
-    XN *uppernode = 0;
+    Node *uppernode = nullptr;
     reverseLookup(shot.m_packet, false, 0, false, &uppernode);
-    return uppernode;
+    return static_cast<XN*>(uppernode);
 }
 
 //=============================================================================
