@@ -1644,7 +1644,8 @@ XAutoLCTuner::analyze(Transaction &tr, const Snapshot &shot_emitter,
     //already been.  This trace, taken at rest, is where the step starts from.
     tr[ *this].moveWatch.arm(
         lctuner::readTrace(shot_na[ *na__].trace(), trace_len, trace_start, trace_dfreq, f0),
-        f0, shot_this[ *this].positionsSeen, Payload::TestDeltaMax);
+        f0, shot_this[ *this].positionsSeen, Payload::TestDeltaMax,
+        {{(bool)stm1__, (bool)stm2__}}); //an STM that is not used has been reset.
 
     tr[ *m_status] = message;
     throw XSkippedRecordError(__FILE__, __LINE__);

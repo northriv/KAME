@@ -27,7 +27,7 @@
 //!  - MovingAway: the dip has gone back from f0 more than half the way it
 //!    came, or more than half its own width if it came no nearer;
 //!  - GaveBack: |S11| at f0, having improved, has given back half the gain;
-//!  - Blind: the STMs have turned TestDeltaMax without a dip to read.
+//!  - Blind: an STM of the tune has turned TestDeltaMax without a dip to read.
 //! The STMs then stop where they are, and the tune goes on from there,
 //! measured at rest as ever.  Stopping early costs an iteration; stopping
 //! late is what went wrong.  Every threshold is a multiple of the trace's own
@@ -114,12 +114,17 @@ struct MoveWatch {
     double dipPrev = NAN, widthPrev = NAN;
     std::array<double, 2> seenAt = {{0.0, 0.0}}; //!< STM angles at the last dip read
     double blindMax = 0.0; //!< [deg]
+    std::array<bool, 2> used = {{true, true}}; //!< STMs whose angle counts for Blind
 
     //! At rest, from the trace the step was computed on.
-    void arm(const TraceReading &r, double f0, const std::array<double, 2> &angles, double blind_max) {
+    //! \param[in] used_ false for an STM the tune does not turn: turned by
+    //! somebody else, it says nothing about how far the step has gone.
+    void arm(const TraceReading &r, double f0, const std::array<double, 2> &angles, double blind_max,
+        const std::array<bool, 2> &used_ = {{true, true}}) {
         *this = MoveWatch();
         armed = true;
         blindMax = blind_max;
+        used = used_;
         seenAt = angles;
         update(r, f0, angles);
     }
@@ -159,8 +164,10 @@ struct MoveWatch {
         }
         else {
             double travel = 0.0;
-            for(int i: {0, 1})
-                travel = std::max(travel, std::fabs(angles[i] - seenAt[i]));
+            for(int i: {0, 1}) {
+                if(used[i])
+                    travel = std::max(travel, std::fabs(angles[i] - seenAt[i]));
+            }
             if(travel > blindMax)
                 v = Verdict::Blind;
         }
