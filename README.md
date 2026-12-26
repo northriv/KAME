@@ -163,14 +163,16 @@ cross-thread batch, and every `KAME_POOL_*` knob read once at load — a
 `dlopen()`ed more than ~14 libraries with TLS overflowed its stack in
 glibc's DTV growth — and a self-move of a `local_shared_ptr` /
 `local_weak_ptr` that keeps its pointer, as `std::shared_ptr`'s does.  v1.4.2
-adds §tls-dlopen (`KAMEPOOLALLOC_DLOPEN_SAFE_TLS`, opt-in) and fixes three
+adds §tls-dlopen (`KAMEPOOLALLOC_DLOPEN_SAFE_TLS`, opt-in) and fixes four
 defects of `atomic_smart_ptr.h`.  On any CPU, `local_weak_ptr::lock()` at the
-moment of the last `reset()` could give an object already destroyed.  On weakly
+moment of the last `reset()` could give an object already destroyed, and
+`p = p->next`, from an `atomic_shared_ptr` inside an object that only the
+`local_shared_ptr` `p` held, read `next` after it had been destroyed.  On weakly
 ordered CPUs such as ARM, a `scoped_atomic_view` made into a `local_shared_ptr`
 could destroy an object still in use, and a `lock()` that gives null did not
 show what had been done before the object went.  The allocator itself uses
-neither weak pointers nor that conversion; who uses the header directly should
-update.  Where the text below compares against "v1.2.1", that is the
+neither weak pointers nor that conversion or assignment; who uses the header
+directly should update.  Where the text below compares against "v1.2.1", that is the
 allocator of KAME master `45f1d07f9`, which was never tagged: its changes
 (v1.2.0's single-thread regressions fixed, `kame_pool_trim()`, the macOS
 dylib pooling `calloc` / `posix_memalign` / `aligned_alloc`) are in v1.3.0,
