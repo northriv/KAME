@@ -566,11 +566,20 @@ private:
         //! STAMP_US_BITS-wide value, sign-extended to int64_t.
         //!   > 0 ⇒ a is younger (later) than b
         //!   < 0 ⇒ a is older (earlier) than b
-        //!   = 0 ⇒ equal
+        //!   = 0 ⇒ the same µs and the same thread
+        //! Two threads can start in the same µs.  The smaller tid is then the
+        //! older (±1), as in the TLA+ specs (`TagOlder`).  With 0 here, neither
+        //! took the other's tags nor waited: each held some of the nodes both
+        //! needed, neither could claim privilege, and both went round in
+        //! bundle(), for seconds or longer.
         //! Wrap-safe: true delta must be < 2^(STAMP_US_BITS-1) µs.
         static inline int64_t signed_diff_us_packed(cnt_t a_packed,
                                                     cnt_t b_packed) noexcept {
             cnt_t u = diff_us(stamp_us(a_packed), stamp_us(b_packed));
+            if( !u) {
+                const int ta = stamp_tid(a_packed), tb = stamp_tid(b_packed);
+                return (ta > tb) - (ta < tb);
+            }
             constexpr cnt_t SIGN_BIT = cnt_t{1} << (STAMP_US_BITS - 1);
             return (int64_t)(((uint64_t)u ^ (uint64_t)SIGN_BIT)
                              - (uint64_t)SIGN_BIT);
@@ -1876,7 +1885,8 @@ public:
         //                                  (cur.age < KAME_STM_PREEMPT_WINDOW_US),
         //                                  preempt outside.
         //   3. older same-class:           preempt (TLA+ older-wins).
-        //   4. younger or same age:        yield (older wins by default).
+        //   4. younger:                    yield (older wins by default).
+        //      Of two that started in the same µs, the smaller tid is the older.
         //
         // The window is measured from cur's m_started_time stamp.  Each
         // Linkage slot carries the priv holder's started_time, so any
@@ -2028,7 +2038,7 @@ public:
                     _preempt = true;
                 }
             } else {
-                // I'm younger (or same age) than cur.
+                // I'm younger than cur (or cur is my own).
                 if(_i_am_priv && !_cur_is_priv) {
                     // Younger priv vs older non-priv: within the burst
                     // window from MY start, priv may preempt the older

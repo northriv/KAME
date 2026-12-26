@@ -1898,7 +1898,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         }
         // Both stamps are tid+kind+us-packed; signed_diff_us_packed
         // returns (my_us - other_us) interpreted as a signed wrap-safe
-        // delta.  dt <= 0  ⇒  I am oldest (or equal) → break.
+        // delta; the smaller tid decides within one µs.  dt <= 0  ⇒  I am
+        // oldest (or it is my own stamp) → break.
         //
         // Against the stamp seen at ENTRY, for the whole call -- not the
         // slot's current stamp, read below -- by design (user), and it pays:
