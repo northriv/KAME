@@ -211,6 +211,7 @@ set(kamestm_test_names
     transaction_highest_older_wins_test
     transaction_priv_expiry_test
     transaction_reanchor_test
+    transaction_move_test
     transaction_same_start_test
     transaction_once_test
     transaction_priv_pin_test
@@ -394,6 +395,11 @@ endif()
 # re-anchors the snapshot base (the 2026-07-31 field freeze).  White-box.
 add_test(NAME transaction_reanchor_test COMMAND transaction_reanchor_test)
 target_compile_options(transaction_reanchor_test PRIVATE -fno-access-control)
+
+# Tags and privilege of a transaction are cleared once, by the object that has
+# them, also after a move or a copy.  White-box: privilege cannot be had at will.
+add_test(NAME transaction_move_test COMMAND transaction_move_test)
+target_compile_options(transaction_move_test PRIVATE -fno-access-control)
 
 # Of two transactions that start in the same microsecond, one is the older.  White-box:
 # the public API cannot make two threads start in one microsecond at will.

@@ -1634,6 +1634,7 @@ public:
     // delegate to the base copy/move path via a static_cast to the
     // Snapshot subobject so they pick up the same defaulted logic
     // without hand-written std::copy boilerplate.
+    // Tags and privilege are not among what is copied or moved: see TagList.
     Snapshot(const Snapshot&x) noexcept = default;
     Snapshot(Snapshot&&x) noexcept = default;
     Snapshot& operator=(const Snapshot&x) noexcept = default;
@@ -2454,7 +2455,18 @@ protected:
     //! s_privileged_tidstamp == my_tid + stamp and does not CAS again, so its
     //! m_registered_privileged stays false and its dtor will not steal
     //! the outer's privilege.
-    bool m_registered_privileged = false;
+    //!
+    //! Not copied, moved or assigned with a Snapshot: \sa TagList.
+    struct PrivilegeFlag {
+        PrivilegeFlag() noexcept = default;
+        PrivilegeFlag(const PrivilegeFlag &) noexcept {}
+        PrivilegeFlag &operator=(const PrivilegeFlag &) noexcept {return *this;}
+        PrivilegeFlag &operator=(bool x) noexcept {m_flag = x; return *this;}
+        operator bool() const noexcept {return m_flag;}
+    private:
+        bool m_flag = false;
+    };
+    PrivilegeFlag m_registered_privileged;
     //! Rule-0 patience (see tag_as_contender): the foreign Reserved stamp this
     //! Tx is currently waiting behind, and when it first saw it.  Single slot:
     //! if a grand-scope Tx alternates between different holders on different
@@ -2473,7 +2485,26 @@ protected:
     //! eager-tag / eager-clear logic out of tr++/Negotiator RAII without
     //! further restructuring. Inline-first-16 (fast_vector) keeps
     //! low-contention workloads zero-alloc.
-    fast_vector<local_shared_ptr<typename Node<XN>::Linkage>, 16> m_tagged_linkages;
+    //!
+    //! The tags, and the privilege (m_registered_privileged), have to be cleared
+    //! once, by the object that has them: a Transaction, or a Snapshot still
+    //! being taken.  So a copy, a move or an assignment of a Snapshot leaves them
+    //! where they are, and only the move constructor of Transaction hands them
+    //! over.  With all members copied and moved alike (until 2026-12-26), the
+    //! privilege of a moved Transaction was given back twice (Python's
+    //! `Transaction(node)` is moved, by pybind11), and a Snapshot moved from a
+    //! Transaction that had not committed took its tags, and never cleared them.
+    struct TagList : public fast_vector<local_shared_ptr<typename Node<XN>::Linkage>, 16> {
+        TagList() = default;
+        TagList(const TagList &) noexcept : TagList() {}
+        TagList &operator=(const TagList &) noexcept {return *this;}
+        void take(TagList &x) {
+            using Base = fast_vector<local_shared_ptr<typename Node<XN>::Linkage>, 16>;
+            Base::operator=(static_cast<Base &&>(x));
+            x.clear();
+        }
+    };
+    TagList m_tagged_linkages;
 
     // Per-Tx (= per-Snapshot) gate-return adaptive tightener.
     //
@@ -2599,7 +2630,15 @@ public:
         m_started_time = Node<XN>::NegotiationCounter::now_us_tagged();
         // m_oneup bumped by its by-value member-init — no heap allocation.
     }
-    Transaction(Transaction&&x) = default;
+    //! Takes over the tags and the privilege too, which the move of the Snapshot leaves.
+    Transaction(Transaction&&x) : Snapshot<XN>(static_cast<Snapshot<XN>&&>(x)),
+        m_oldpacket(std::move(x.m_oldpacket)), m_multi_nodal(x.m_multi_nodal),
+        m_messages(std::move(x.m_messages)), m_inserted_online(std::move(x.m_inserted_online)),
+        m_oneup(std::move(x.m_oneup)) {
+        this->m_tagged_linkages.take(x.m_tagged_linkages);
+        this->m_registered_privileged = (bool)x.m_registered_privileged;
+        x.m_registered_privileged = false;
+    }
     //! Releases any tagged linkages (clearing m_transaction_started_time
     //! when it still equals ours) so later contenders don't race against
     //! a stale owner. Always drops tags; the primary-node tag is always
@@ -2681,29 +2720,20 @@ public:
         supernode.snapshot( *this, true);
         Snapshot<XN> shot_super( *this);
         Snapshot<XN> shot_this(node, shot_super);
-        // Re-anchor the snapshot CONTENT only; preserve the negotiation
-        // bookkeeping EXPLICITLY.  Before this change the bookkeeping
-        // (m_started_time — the stamp identity; m_tagged_linkages — the
-        // ledger of stamps planted by the ++ above and by
-        // supernode.snapshot()'s bundling; m_registered_privileged) survived
-        // only by accident: Snapshot::operator= is the default member-wise
-        // copy, and shot_this happens to be copy-chained from *this via
-        // shot_super, so the same values flowed back in.  Any future change
-        // to either constructor on that chain would have severed the ledger
-        // from the planted stamps and made them ownerless — a ghost every
-        // negotiator waits behind (verified FAIL-first while investigating
-        // the 2026-07-31 freeze: the accident currently holds, so this was
-        // NOT that bug — transaction_reanchor_test now pins the invariant
-        // rather than trusting the accident).
+        // Re-anchor the snapshot CONTENT only.  The stamps planted by the ++
+        // above and by supernode.snapshot()'s bundling have to keep their
+        // owner, or they are a ghost every negotiator waits behind.  Their
+        // ledger (m_tagged_linkages) and the privilege stay with *this: an
+        // assignment does not touch them (see TagList).  The rest of the
+        // negotiation bookkeeping, m_started_time (the identity in the stamps)
+        // first, is preserved EXPLICITLY, although shot_this, copied from *this
+        // via shot_super, has the same values now.
+        // transaction_reanchor_test pins the invariant.
         const auto saved_started = this->m_started_time;
-        auto saved_tags = std::move(this->m_tagged_linkages);
-        const auto saved_priv = this->m_registered_privileged;
         const auto saved_retry = this->m_tx_retry_count;
         const auto saved_bits = this->m_tid_bitset;
         this->Snapshot<XN>::operator=(shot_this);
         this->m_started_time = saved_started;
-        this->m_tagged_linkages = std::move(saved_tags);
-        this->m_registered_privileged = saved_priv;
         this->m_tx_retry_count = saved_retry;
         this->m_tid_bitset = saved_bits;
         this->m_oldpacket = this->m_packet;
