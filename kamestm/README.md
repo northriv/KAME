@@ -513,7 +513,7 @@ A stand-alone `kamestm.pro` / `CMakeLists.txt` producing a
 
 Built by the `tests/` CMake scaffold and run with `ctest`
 (`cmake -S tests -B build && cmake --build build && ctest --test-dir build`):
-**19 registered tests**, plus three drivers that are built but deliberately not
+**27 registered tests**, plus three drivers that are built but deliberately not
 registered because they take command-line arguments and are run on purpose (the
 two `*_mixed` throughput drivers and `transaction_latency_bench`).
 Five layers, from primitive to whole-protocol:
@@ -536,6 +536,7 @@ Five layers, from primitive to whole-protocol:
 | `transaction_test` | simultaneous transactions on tree-structured objects |
 | `transaction_dynamic_node_test` | transactions that **insert / remove / swap** node links concurrently |
 | `transaction_negotiation_test` | transactions of *different periodicities* — the slow loop never commits unless the fast loop yields to it via the privileged-Tx negotiation (`ScopedNegotiateLinkage::_negotiate()`: the older/starved Tx escalates to a privileged Reserved tag and the fast loop parks) |
+| `transaction_lookup_memo_test` | the memo of the last payloads looked up by a `Snapshot` or a `Transaction`: the same payloads as a fresh lookup gives, the clone after a write, and nothing of a node that has been released |
 
 **Payload-integrity stress** — Synchrobench-style mixed-contention throughput
 drivers that fill every payload with a per-writer **sentinel** and re-check it

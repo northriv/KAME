@@ -200,6 +200,7 @@ set(kamestm_test_names
     transaction_test
     transaction_dynamic_node_test
     transaction_negotiation_test
+    transaction_lookup_memo_test
     transaction_payload_integrity_test
     transaction_payload_integrity_3level_test
     transaction_payload_integrity_mixed_test
@@ -296,6 +297,7 @@ add_test(NAME xwaitcell_test COMMAND xwaitcell_test)
 add_test(NAME transaction_test COMMAND transaction_test)
 add_test(NAME transaction_dynamic_node_test COMMAND transaction_dynamic_node_test)
 add_test(NAME transaction_negotiation_test COMMAND transaction_negotiation_test)
+add_test(NAME transaction_lookup_memo_test COMMAND transaction_lookup_memo_test)
 add_test(NAME transaction_payload_integrity_test COMMAND transaction_payload_integrity_test)
 add_test(NAME transaction_payload_integrity_3level_test COMMAND transaction_payload_integrity_3level_test)
 # Asserts that a ScopedWaitBudget commit finishes within budget + slack.  The
@@ -426,6 +428,7 @@ set_tests_properties(
     transaction_test
     transaction_dynamic_node_test
     transaction_negotiation_test
+    transaction_lookup_memo_test
     transaction_payload_integrity_test
     transaction_payload_integrity_3level_test
     PROPERTIES TIMEOUT 300)

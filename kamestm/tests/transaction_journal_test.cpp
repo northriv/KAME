@@ -142,9 +142,14 @@ int main(int argc, char **argv) {
         for(int lap = 0; lap < 5000; ++lap) {
             r.index = lap;
             if( !jr.capture(lap, r)) {printf("test3: failed (refused at lap %d)\n", lap); return -1;}
+            bool ok = true;
             int n = jr.drain([&](const Journal<Rec, 16>::Entry &e) {
-                if(e.record.index != lap) {printf("test3: failed (lap %d got %d)\n", lap, (int)e.record.index); }
+                if(e.record.index != lap) {
+                    printf("test3: failed (lap %d got %d)\n", lap, (int)e.record.index);
+                    ok = false;
+                }
             });
+            if( !ok) return -1;
             if(n != 1) {printf("test3: failed (lap %d drained %d)\n", lap, n); return -1;}
         }
         printf("test3 (wraps cleanly): succeeded\n");

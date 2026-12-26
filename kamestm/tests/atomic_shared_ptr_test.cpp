@@ -6,11 +6,18 @@
 
 #include <stdint.h>
 #include <algorithm>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
 #include "atomic_smart_ptr.h"
 #include "xthread.cpp"
+
+//! In place of assert(), which a Release build leaves out, and with it the test.
+#define CHECK(...) do { if( !(__VA_ARGS__)) { \
+    fprintf(stderr, "failed: %s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); \
+    fflush(stderr); \
+    std::_Exit(1); } } while(0)
 
 atomic<int> objcnt = 0;
 atomic<long> total = 0;
@@ -29,7 +36,7 @@ public:
 //		fprintf(stdout, "d", m_x);
 		--objcnt;
        total -= m_x;
-       assert(objcnt >= 0);
+       CHECK(objcnt >= 0);
        if(total < 0)
        		fprintf(stderr, " ?%d,%d", (int)m_x, (int)total);
 	}
@@ -59,11 +66,11 @@ start_routine() {
 	printf("start\n");
 	for(int i = 0; i < 400000; i++) {
     	local_shared_ptr<A> p1(new A(4));
-    	assert(p1);
-    	assert(p1.use_count() == 1);
+    	CHECK(p1);
+    	CHECK(p1.use_count() == 1);
     	local_shared_ptr<A> p2(new B(9));
     	local_shared_ptr<A> p3;
-    	assert(!p3);
+    	CHECK(!p3);
 
     	p2.swap(gp1);
     	gp2.reset(new A(32));
@@ -71,7 +78,7 @@ start_routine() {
 
     	gp3.reset();
         gp1 = std::move(p2);
-        assert( !p2);
+        CHECK( !p2);
     	p2 = gp1;
     	//! Self-assignment, on purpose: the classic way to break a refcounted
     	//! pointer is release-then-acquire, which destroys the pointee.  clang
@@ -162,21 +169,21 @@ static void test_local_weak_ptr_basic() {
     int objcnt_before = objcnt;
     {
         local_shared_ptr<W> sp = make_local_shared<W>(42);
-        assert(objcnt == objcnt_before + 1);
+        CHECK(objcnt == objcnt_before + 1);
         local_weak_ptr<W> wp(sp);
-        assert( !wp.expired());
+        CHECK( !wp.expired());
         {
             local_shared_ptr<W> locked = wp.lock();
-            assert(locked);
-            assert(locked->x() == 42);
-            assert(sp.use_count() == 2);
+            CHECK(locked);
+            CHECK(locked->x() == 42);
+            CHECK(sp.use_count() == 2);
         }
-        assert(sp.use_count() == 1);
+        CHECK(sp.use_count() == 1);
         sp.reset();
         //!< Object is destroyed (strong=0) but CB lives for the weak.
-        assert(objcnt == objcnt_before);
-        assert(wp.expired());
-        assert( !wp.lock());
+        CHECK(objcnt == objcnt_before);
+        CHECK(wp.expired());
+        CHECK( !wp.lock());
     }
     //!< wp out of scope → CB freed.
 }
@@ -196,15 +203,15 @@ static void test_local_weak_ptr_race() {
                 local_weak_ptr<W> wp(sp);
                 {
                     auto l = wp.lock();
-                    assert(l && l->x() == i + 1);
+                    CHECK(l && l->x() == i + 1);
                 }
                 sp.reset();
-                assert(wp.expired());
+                CHECK(wp.expired());
             }
         });
     }
     for(auto &t : ths) t.join();
-    assert(objcnt == objcnt_before);
+    CHECK(objcnt == objcnt_before);
 }
 
 //! Test local_weak_ptr with DEFAULT class (no marker) — validates that
@@ -216,21 +223,21 @@ static void test_local_weak_ptr_default() {
     {
         //!< 2-allocation path: new WDefault + new gref_<WDefault>
         local_shared_ptr<WDefault> sp(new WDefault(99));
-        assert(objcnt == objcnt_before + 1);
+        CHECK(objcnt == objcnt_before + 1);
         local_weak_ptr<WDefault> wp(sp);
-        assert( !wp.expired());
+        CHECK( !wp.expired());
         {
             local_shared_ptr<WDefault> locked = wp.lock();
-            assert(locked);
-            assert(locked->x() == 99);
-            assert(sp.use_count() == 2);
+            CHECK(locked);
+            CHECK(locked->x() == 99);
+            CHECK(sp.use_count() == 2);
         }
-        assert(sp.use_count() == 1);
+        CHECK(sp.use_count() == 1);
         sp.reset();
         //!< Object destroyed (strong=0) but CB lives for weak.
-        assert(objcnt == objcnt_before);
-        assert(wp.expired());
-        assert( !wp.lock());
+        CHECK(objcnt == objcnt_before);
+        CHECK(wp.expired());
+        CHECK( !wp.lock());
     }
     //!< wp out of scope → CB freed.
 }
@@ -249,15 +256,15 @@ static void test_local_weak_ptr_default_race() {
                 local_weak_ptr<WDefault> wp(sp);
                 {
                     auto l = wp.lock();
-                    assert(l && l->x() == i + 1);
+                    CHECK(l && l->x() == i + 1);
                 }
                 sp.reset();
-                assert(wp.expired());
+                CHECK(wp.expired());
             }
         });
     }
     for(auto &t : ths) t.join();
-    assert(objcnt == objcnt_before);
+    CHECK(objcnt == objcnt_before);
 }
 
 //! Something that tells, outside of itself, that it has been destroyed.
@@ -492,18 +499,18 @@ static void test_atomic_move() {
         local_shared_ptr<B> b(new B(5));
         atomic_shared_ptr<B> s1(b);
         atomic_shared_ptr<B> s2(std::move(s1));
-        assert( !s1 && local_shared_ptr<B>(s2) == b);
+        CHECK( !s1 && local_shared_ptr<B>(s2) == b);
         atomic_shared_ptr<B> s3(new B(6));
         s3 = std::move(s2);                             //!< B(6) dropped
-        assert( !s2 && local_shared_ptr<B>(s3) == b);
+        CHECK( !s2 && local_shared_ptr<B>(s3) == b);
         atomic_shared_ptr<A> s4(std::move(s3));
-        assert( !s3 && local_shared_ptr<A>(s4) == b);
+        CHECK( !s3 && local_shared_ptr<A>(s4) == b);
         atomic_shared_ptr<const A> s5(std::move(s4));
-        assert( !s4 && local_shared_ptr<const A>(s5) == b);
-        assert(b.use_count() == 2);                     //!< b and s5: nothing left behind
-        assert(objcnt == objcnt_before + 2);            //!< b alone (a B counts twice)
+        CHECK( !s4 && local_shared_ptr<const A>(s5) == b);
+        CHECK(b.use_count() == 2);                     //!< b and s5: nothing left behind
+        CHECK(objcnt == objcnt_before + 2);            //!< b alone (a B counts twice)
     }
-    assert(objcnt == objcnt_before);
+    CHECK(objcnt == objcnt_before);
 }
 
 //! A move assigned to itself keeps the pointer and its count, as
@@ -519,21 +526,21 @@ static void test_self_move() {
         local_shared_ptr<W> sp = make_local_shared<W>(7);
         local_shared_ptr<W> &same = sp;
         sp = std::move(same);
-        assert(sp && sp->x() == 7 && sp.use_count() == 1);
+        CHECK(sp && sp->x() == 7 && sp.use_count() == 1);
         local_weak_ptr<W> wp(sp);
         local_weak_ptr<W> &wsame = wp;
         wp = std::move(wsame);
-        assert( !wp.expired() && wp.lock() == sp);
+        CHECK( !wp.expired() && wp.lock() == sp);
         std::vector<local_shared_ptr<W>> v;
         for(long i = 0; i < 6; ++i) v.push_back(make_local_shared<W>(i + 1));
         size_t keep = 0;
         for(size_t q = 0; q < v.size(); ++q)          //!< the even ones kept in place: moved onto themselves first
             if(q % 2 == 0) v[keep++] = std::move(v[q]);
         v.resize(keep);
-        assert(v.size() == 3 && v[0]->x() == 1 && v[1]->x() == 3 && v[2]->x() == 5);
-        assert(objcnt == objcnt_before + 4);          //!< sp and the three kept
+        CHECK(v.size() == 3 && v[0]->x() == 1 && v[1]->x() == 3 && v[2]->x() == 5);
+        CHECK(objcnt == objcnt_before + 4);          //!< sp and the three kept
     }
-    assert(objcnt == objcnt_before);
+    CHECK(objcnt == objcnt_before);
 }
 
 //! `p = p->m_next` as in a walk along a list, where p is the last to hold the element

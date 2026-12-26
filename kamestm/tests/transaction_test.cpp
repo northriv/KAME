@@ -7,11 +7,18 @@
 #include "support_standalone.h"
 
 #include <stdint.h>
+#include <cstdlib>
 #include <thread>
 
 #include "transaction.h"
 
 #include "xthread.cpp"
+
+//! In place of assert(), which a Release build leaves out, and with it the test.
+#define CHECK(...) do { if( !(__VA_ARGS__)) { \
+    fprintf(stderr, "failed: %s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); \
+    fflush(stderr); \
+    std::_Exit(1); } } while(0)
 
 atomic<int> objcnt = 0; //# of living objects.
 atomic<long> total = 0; //The sum. of payloads.
@@ -89,7 +96,7 @@ start_routine(void) {
 		});
 		{
 			Snapshot shot(*gn1);
-			assert(shot[*gn2] <= shot[*gn3]);
+			CHECK(shot[*gn2] <= shot[*gn3]);
 		}
 		trans(*gn3) += 1;
         gn4->iterate_commit([=](Transaction &tr1){
@@ -98,7 +105,7 @@ start_routine(void) {
 		});
 		{
 			Snapshot shot(*gn2);
-			assert(shot[*gn2] <= shot[*gn3]);
+			CHECK(shot[*gn2] <= shot[*gn3]);
 		}
         gn2->iterate_commit([=](Transaction &tr1){
             Snapshot str1(tr1);

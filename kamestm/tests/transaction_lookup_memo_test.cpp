@@ -16,8 +16,10 @@
  *     accessible,
  *  5. projection Snapshot(node, shot) does not inherit a memo that would
  *     mask NodeNotFoundError for nodes outside the projected subtree,
- *  6. a single Snapshot instance read from many threads concurrently
- *     (tear-safety of the relaxed memo pair).
+ *  7. a const view of a Transaction sees the clone, not the committed
+ *     payload left in another slot,
+ *  8. rotations within and beyond the number of slots.
+ * (6, one Snapshot read from many threads, was removed: that is a misuse.)
  */
 
 #include "support_standalone.h"

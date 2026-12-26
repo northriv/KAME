@@ -5,6 +5,7 @@
 #include "support_standalone.h"
 
 #include <stdint.h>
+#include <cstdlib>
 #include <thread>
 
 
@@ -26,6 +27,12 @@
 #include "atomic_smart_ptr.h"
 #include "atomic_queue.h"
 #include "xthread.cpp"
+
+//! In place of assert(), which a Release build leaves out, and with it the test.
+#define CHECK(...) do { if( !(__VA_ARGS__)) { \
+    fprintf(stderr, "failed: %s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); \
+    fflush(stderr); \
+    std::_Exit(1); } } while(0)
 
 
 #define SIZE 100000
@@ -79,7 +86,7 @@ start_routine(void) {
             if(t) {
                 int x = *t;
                 if(queue2.atomicPop(t)) {
-                    assert(x >= 0);
+                    CHECK(x >= 0);
                     *t = -100;
                     g_queue2_total -= x;
 //		        	break;
@@ -152,6 +159,7 @@ main(int argc, char **argv)
             queue1.size(), (int)g_queue1_total,
             queue2.size(), (int)g_queue2_total,
            queue3.size(), (int)g_queue3_total);
+        return -1;
     }
 
 std::thread threads[NUM_THREADS];
