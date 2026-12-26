@@ -55,6 +55,7 @@ import argparse
 import contextvars
 import json
 import os
+import re
 import sys
 import threading
 from datetime import datetime, timezone
@@ -62,9 +63,7 @@ from datetime import datetime, timezone
 URL_FILE = os.path.join(os.path.expanduser('~'), '.kame_mcp_url')
 #A KAME starting this names its own copy of the hand-off file here; its
 #'mcp_url' is what URL_FILE holds for the KAME that launched its notebook last,
-#which with two running need not be this one.  Read once, at start, and the
-#link that starts this brings the server up first -- so a copy that is missing
-#belongs to a KAME that has gone, and URL_FILE is the one to follow.
+#which with two running need not be this one.  \sa _own_info_file()
 OWN_INFO_FILE = os.environ.get('KAME_KERNEL_CONNECTION')
 SETTINGS_FILE = os.path.join(os.path.expanduser('~'), '.kame_pyai.env')
 #Sakana AI (fugu, namazu) serves an OpenAI-compatible API but is not a
@@ -575,10 +574,52 @@ def _explain_and_exit(exc):
     raise exc
 
 
+#The same as in kame_mcp_server.py, which is not imported for it: that one exits
+#where jupyter_client is not installed.
+def _pid_running(pid: int) -> bool:
+    if os.name == "nt":
+        # A private WinDLL, so these prototypes (a HANDLE is not an int on
+        # 64-bit) are not imposed on anything else in the process.
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = wintypes.DWORD()
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _own_info_file():
+    """OWN_INFO_FILE while the KAME that started this runs, else None: the
+    shared files are the ones to follow then.  As kame_mcp_server.py does.
+
+    Whether it runs, not whether the file is there: a KAME that crashed leaves
+    its copy behind, and one without a notebook yet has none, but is the one to
+    wait for -- another KAME may be measuring."""
+    if not OWN_INFO_FILE:
+        return None
+    m = re.fullmatch(r'kame-(\d+)\.json', os.path.basename(OWN_INFO_FILE))
+    return OWN_INFO_FILE if not m or _pid_running(int(m.group(1))) else None
+
+
 def _url_record():
     """(the server's record -- url, token, ..., the file it was read from)."""
-    if OWN_INFO_FILE and os.path.exists(OWN_INFO_FILE):
-        path = OWN_INFO_FILE
+    path = _own_info_file()
+    if path:
         try:
             with open(path) as f:
                 d = json.load(f).get('mcp_url')
@@ -966,7 +1007,9 @@ def kame_model_identity():
 
 #Never read or written by the notebook-folder tools: what they read goes to the
 #model's provider.  Every dot-entry, since settings and secrets are (a .env,
-#.git) and notebooks and data are not, and key files.
+#.git) and notebooks and data are not, and key files.  In lower case, as the
+#names are compared: ID.PEM is a key file too, and on macOS and Windows id.PEM
+#opens id.pem.
 _NB_PRIVATE = ('.*', '*.pem', '*.key', '*.p12')
 
 
@@ -974,17 +1017,12 @@ def _notebook_dir():
     """The folder KAME's notebook serves, or None before one is launched.
 
     Looked up on every call: KAME may restart with another folder."""
-    for path in (OWN_INFO_FILE,
-                 os.path.join(os.path.expanduser('~'), '.kame_kernel_connection.json')):
-        if path and os.path.exists(path):
-            try:
-                with open(path) as f:
-                    d = json.load(f).get('notebook_dir')
-            except (OSError, ValueError, AttributeError):
-                d = None
-            if d:
-                return d
-    return None
+    path = _own_info_file() or os.path.join(os.path.expanduser('~'), '.kame_kernel_connection.json')
+    try:
+        with open(path) as f:
+            return json.load(f).get('notebook_dir') or None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def kame_notebook_files():
@@ -1005,7 +1043,7 @@ def kame_notebook_files():
     from pydantic_ai.toolsets import FunctionToolset
 
     def private(name):
-        return any(fnmatch.fnmatch(name, pat) for pat in _NB_PRIVATE)
+        return any(fnmatch.fnmatchcase(name.lower(), pat) for pat in _NB_PRIVATE)
 
     def resolve(path):
         root = _notebook_dir()
@@ -1040,12 +1078,22 @@ def kame_notebook_files():
             return str(e)
         if not os.path.isdir(target):
             return '{} is not a folder.'.format(path)
+        try:
+            names = sorted(os.listdir(target))
+        except OSError as e:
+            return 'Cannot list {}: {}.'.format(path, e.strerror)
         lines = []
-        for name in sorted(os.listdir(target)):
+        for name in names:
             if private(name):
                 continue
             p = os.path.join(target, name)
-            lines.append(name + '/' if os.path.isdir(p) else '{}  {}'.format(name, os.path.getsize(p)))
+            if os.path.isdir(p):
+                lines.append(name + '/')
+                continue
+            try:
+                lines.append('{}  {}'.format(name, os.path.getsize(p)))
+            except OSError:     #a broken link, or gone since listdir()
+                lines.append('{}  (cannot be read)'.format(name))
         return '\n'.join(lines[:1000]) or '(empty)'
 
     def read_notebook_file(path: str, max_chars: int = 50000) -> str:
@@ -1058,9 +1106,12 @@ def kame_notebook_files():
             return str(e)
         if not os.path.isfile(target):
             return '{} is not a file.'.format(path)
-        size = os.path.getsize(target)
-        with open(target, 'rb') as f:
-            data = f.read(max_chars * 4 + 1)
+        try:
+            size = os.path.getsize(target)
+            with open(target, 'rb') as f:
+                data = f.read(max_chars * 4 + 1)
+        except OSError as e:
+            return 'Cannot read {}: {}.'.format(path, e.strerror)
         if b'\0' in data[:8192]:
             return ('{} is a binary file ({} bytes); read it with execute_code if '
                     'you need it.'.format(path, size))
@@ -1079,16 +1130,19 @@ def kame_notebook_files():
             root, target = resolve(path)
         except ValueError as e:
             return str(e)
-        if target.endswith('.ipynb'):
+        if target.lower().endswith('.ipynb'):
             return ('Notebooks are not written here: edit their cells with '
                     'notebook_edit, which keeps an open notebook consistent.')
         if os.path.isdir(target):
             return '{} is a folder.'.format(path)
         if os.path.exists(target) and not overwrite:
             return '{} exists; pass overwrite=True to replace it.'.format(path)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, 'w', encoding='utf-8') as f:
-            f.write(content)
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, 'w', encoding='utf-8') as f:
+                f.write(content)
+        except OSError as e:
+            return 'Cannot write {}: {}.'.format(path, e.strerror)
         return 'Wrote {} ({} characters).'.format(os.path.relpath(target, root), len(content))
 
     return [Toolset(FunctionToolset([list_notebook_folder, read_notebook_file,
