@@ -17,7 +17,9 @@ They are about the models, not the C++ program.  TLC, on the specs in [`../tlapl
 finite cases in full.  Those specs include the negotiation; here one rule about it is taken for granted
 instead (theorem 12).
 
-**They describe KAME from 253903f72 on.**  Earlier versions have the defects listed in section 4.
+**They describe KAME from 253903f72 on; the first release with it is 9.2 beta (`RELEASE_9_2_BETA1`).**
+[What is guaranteed](../../README.md#what-is-guaranteed-from-92-beta-on) sums up what follows from them, and under
+which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
 
 Lean checks the proofs.  What it cannot check is
@@ -270,9 +272,20 @@ Three more are about snapshots and commits that never succeed.  No value is wron
 
 KAME does not do what R needs either.
 
-What is left: under ThreadSanitizer, with 3 to 6 threads on 12 to 16 nodes with most of the possible links, 2 of
-144 runs stood still for more than 3 seconds.  None of the runs without it did.  Probably two threads keep
-taking a shared node from each other.
+One is in the negotiation, which the models leave out: it broke the rule that theorem 12 takes for granted.  Random
+trees showed it.  `transaction_same_start_test` reproduces it.
+
+| | When | What happened | Fixed in |
+|---|---|---|---|
+| W | Two transactions start in the same microsecond, and both need nodes with several parents | Neither counts as the older.  Each keeps the tags of some of the nodes, and both go round in `bundle()`, for seconds or longer.  No value is wrong | f0b3dce97 |
+
+Before the fix, 6 of 576 runs under ThreadSanitizer, with 3 to 6 threads on 12 to 16 nodes with most of the possible
+links, stood still for more than 20 seconds; after it, none of 1152.  Without ThreadSanitizer, some operations took 2
+to 4 seconds before, and none more than 0.05 seconds after.  With one parent for each node, W was not seen, even with a
+clock that made such starts common.
+
+What is left: under ThreadSanitizer, an operation on such trees still takes seconds now and then, 5.5 seconds at
+most so far.  All of them ended.
 
 Some limitations are no defects, but good to know:
 

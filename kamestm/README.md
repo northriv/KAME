@@ -17,6 +17,11 @@ Lock-Free Software Transactional Memory for Scientific Measurement*,
 [arXiv:2608.12024](https://arxiv.org/abs/2608.12024) (2026) — see
 [Citing](#citing).
 
+**Guarantee:** from 9.2 beta on, no lost update, consistent snapshots, and progress
+of every transaction, for any number of threads and any acyclic graph that
+changes while it is used — proved in Lean 4 for a model of the code, under the
+conditions in [What is guaranteed](#what-is-guaranteed-from-92-beta-on).
+
 **What it is for.**  Shared **tree-structured** state with many concurrent
 writers and readers, where a reader may hold an immutable subtree snapshot
 for as long as it likes — a plot redrawing from one, an analysis pass, a
@@ -355,7 +360,63 @@ the common case — it is probe-gated and fires a few times per million
 commits, because a short CAS race resolves first.  Details in
 [tests/VERIFICATION.md](tests/VERIFICATION.md).
 
-## Formal verification (TLA+)
+## Formal verification
+
+### What is guaranteed, from 9.2 beta on
+
+From the tag `RELEASE_9_2_BETA1` on, this STM guarantees the two properties below,
+under the conditions listed after them, for **any number of threads, nodes and
+transactions** and for **any acyclic graph that changes while it is used**: a node
+may have several parents (hard links), and `insert()` (online too) and `release()`
+run together with everything else.
+
+- **Safety.**  No update, insertion or release is lost or done twice: the tree is
+  always what the successful commits give when run one at a time, in order.
+  Every `Snapshot` shows the tree at one moment.
+- **Progress.**  Every transaction ends, with a commit or with an exception that
+  its own actions cause.  One that does not change the shape, nor gives up
+  by itself, ends with a commit.
+
+Both are theorems in Lean 4, checked by machine, with no bound on any size:
+[tests/lean](tests/lean/README.md).  The conditions for both:
+
+1. **The theorems are about models written from `transaction_impl.h`**, not about
+   the C++ program.  That the two agree was checked by reading them side by side
+   and by running both, not proved.  The models leave out the order of children
+   and the destruction of nodes.
+2. **The layer below is taken as correct**: `atomic_shared_ptr`, and that all
+   threads see changes to shared memory in the same order.  TLC and GenMC check
+   it for finite cases (Layer 1 and GenMC, below).
+3. The program keeps to the [Limits](#limits).
+
+For progress also:
+
+4. **The oldest transaction gets its way in the long run.**  The negotiation is
+   there for this, but the proof takes it for granted.  TLC checks the
+   negotiation for finite cases (Layer 2, below).
+5. **Threads keep running.**  No lock is held during a transaction, but one of
+   priority `NORMAL` or `HIGHEST` that has claimed privilege on a node keeps it until
+   it ends.  If its thread is stopped for good, others that need that node wait
+   for good.  In this respect the STM is weaker than the textbook definition of
+   lock-free.
+6. **Equal priority.**  Where transactions of higher priority keep a node busy all
+   the time, those of lower priority make no progress.  This is intended.
+7. The transaction's own code comes to an end, and takes no nested `Snapshot` of the
+   kind the Caution further up warns of.
+
+There is no bound on the time or the number of retries.
+
+**Versions before 9.2 beta, 9.1 included, do not have these guarantees.**  Work on the
+proofs turned up defects in `insert()`, `release()` and `atomic_smart_ptr.h`, some
+of which lose an update in rare cases, and one in the negotiation: two transactions
+that start in the same microsecond could keep each other from ending.  All are
+fixed.  Those in the STM are
+[listed](tests/lean/README.md#4-defects-found-on-the-way) with what it takes to
+meet them; for `atomic_smart_ptr.h`, see commits ff32ef28c, 849484ff3 and 7878ee39d.
+None of those in the STM was seen with a tree in which each node has one parent
+and whose shape stays the same.
+
+### Model checking (TLA+), and what each part covers
 
 The STM *protocol* is formally specified and exhaustively model-checked with
 TLA+ / TLC for the documented finite thread counts and tree topologies — this
@@ -363,12 +424,13 @@ is model checking of the protocol model, not a proof of the C++ implementation
 for arbitrary deployment sizes, compiler mappings, or real-time WCET.
 The [paper](https://arxiv.org/abs/2608.12024) presents this verification in
 full, including the spec-to-C++ fidelity argument; this section is the
-repository-level map of the specs themselves:
+repository-level map of the specs themselves.  The Lean proofs came after the
+paper, and are not in it.
 
 - **Layer 1 — `atomic_shared_ptr`:** tagged-pointer CAS protocol with local/global reference counting, drain release, and `scoped_atomic_view` ([spec](tests/tlaplus/atomic_shared_ptr.tla)). Safety only — the bare primitive is intentionally *not* livelock-free.
 - **Layer 2 — bundle/unbundle + commit:** 2-/3-level subtree bundling with a livelock-free privileged-TID negotiate mechanism, static and dynamic (online insert/release) ([2-level](tests/tlaplus/BundleUnbundle_2level_LLfree.tla), [3-level](tests/tlaplus/BundleUnbundle_3level_LLfree.tla), [dynamic](tests/tlaplus/BundleUnbundle_2level_LLfree_dynamic.tla)). Exhaustively model-checked **safe + livelock-free** without `CONSTRAINT` (the LL-free design makes the state space naturally finite — no artificial bound); the largest single exhaustive run reaches **~641 M distinct states** (3-level all-root, 15 h on the ISSP ohtaka supercomputer), over a billion across the LL-free configurations combined. (Raw state counts are **spec-version-specific** — they shift as the spec evolves, so cross-version comparison isn't meaningful; see [tests/VERIFICATION.md](tests/VERIFICATION.md) §3–§4 for the current-spec figures.) These are exhaustive results for the checked configurations (fixed thread counts and tree shapes), not an unbounded ∀-thread proof. The property is `<>AllDone` over a *draining* workload, so it is starvation-freedom, **not** a bound on retry counts — [Realtime behaviour](#note-retry-counts-vs-time) sets the two side by side.
 - **Hard-link topologies:** multi-parent / one-child races that reproduce and fix a production abort via a Phase-4 reachability gate and a Phase-3 skip-Null fix (`tests/tlaplus/BundleUnbundle_hardlink_*.tla`).
-- **Any number of threads, any shape:** a [Lean 4 proof](tests/lean/README.md) that no update is lost, every snapshot is consistent, and every transaction ends, for a model of bundle, unbundle, commit, `insert()` (online too) and `release()`, hard links included. That all of them end while other threads go on rests on one long-run rule of the negotiation, which is taken for granted there.
+- **Any number of threads, any shape:** the [Lean 4 proofs](tests/lean/README.md) of what is guaranteed above.  Beside the two theorems named there, they show that a transaction writes only to its own copies, and have the paper's Layer 2 invariants for the same model.
 
 **Slide decks** — start at the **coverage overview** ([EN](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_overview_en.html) · [JA](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc_ja/slides_overview.html)), a hub linking every layer with a full coverage matrix. Individual decks (each with a Japanese counterpart under `doc_ja/`): [Layer 1](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer1_en.html), [Layer 2 base](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_en.html), [Layer 2 LLfree](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree.html), [3-level](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree_3level_en.html), [dynamic](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree_dynamic_en.html), [hard-link](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_hardlink_en.html).
 
@@ -491,9 +553,10 @@ reports commits/s; because it is dominated by small per-payload allocations it
 also doubles as the STM-workload allocator benchmark (vs `kamepoolalloc`).
 
 **Negotiation, priority and realtime** — who wins a collision, whether the
-loser is ever pinned, and how long the winner takes.  The three white-box tests
-build with `-fno-access-control` because privilege claims are probe-gated and
-cannot be manufactured deterministically through the public API:
+loser is ever pinned, and how long the winner takes.  The white-box tests
+build with `-fno-access-control` because privilege claims are probe-gated, and
+equal start times are a matter of chance: neither can be manufactured
+deterministically through the public API:
 
 | test | covers |
 |---|---|
@@ -505,6 +568,7 @@ cannot be manufactured deterministically through the public API:
 | `transaction_priv_pin_test` | the behavioural net over the same fix: **no thread may ever be pinned for a watchdog-class stretch**, keeping a 2026-07-30 field crash (SIGABRT via the negotiation HANG watchdog) as a regression |
 | `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
+| `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base |
 | `transaction_priority_mixed_test` | the deployment's role mix — HIGHEST acquisition, a budgeted NORMAL downstream, a main-thread UI doing snapshots + structural churn, SCRIPTING — under a stall watchdog (any thread stuck > 5 s = livelock = FAIL). `KAME_MIX_*` add an OS-scheduling arm (`SCHED_FIFO`, pinning from the affinity mask, SCHED_IDLE starvation; Linux, and `SKIPPED` when unprivileged), the cross-subtree `XSecondaryDriver` role, and the record-commit latency distribution with an optional deadline assertion |
 | `transaction_latency_bench` | the per-commit latency *tail* (not throughput) under four symmetric threads; not registered, because absolute latencies are machine-specific. Pure observation — it times `iterate_commit` from outside |

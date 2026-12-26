@@ -190,7 +190,8 @@ be carved out as their own subtrees for downstream embedding:
   The snapshot / transaction core (`Node<XN>`, `Snapshot<XN>`, `Transaction<XN>`;
   plus the `atomic_shared_ptr<T>` engine, homed in `kamepoolalloc/`) extracted as a
   header-only library plus three small `.cpp` (`threadlocal` / `xthread` / `xtime`).
-  TLA+ specs for the protocol; GenMC RC11-checked C translations.  Builds on
+  Lean 4 proofs for any number of threads and any acyclic graph, under stated
+  conditions; TLA+ specs for the protocol; GenMC RC11-checked C translations.  Builds on
   macOS clang / Linux gcc/clang (64+32-bit) / Windows **MinGW + MSVC**, and the
   registered standalone test suite passes on each (the exact test count is
   platform-dependent).  See [`kamestm/README.md`](kamestm/README.md).
@@ -399,8 +400,8 @@ tagger's start-time stamp (oldest-wins), a starved Tx escalating to a
 privileged Reserved tag; non-privileged contenders **park** until it commits,
 so the oldest/highest-priority Tx makes progress ahead of the contenders parked
 behind it. Model-checked livelock-free in TLA+ (exhaustively for the checked,
-finite thread counts and tree shapes — not a proof for arbitrary deployment
-sizes). Full details + the comparison
+finite thread counts and tree shapes; for any number and shape, see
+[Formal verification](#formal-verification)). Full details + the comparison
 against other STMs (Haskell `TVar` / Clojure `Ref` / ScalaSTM, HTM TSX/RTM,
 TinySTM / NOrec) live in [`kamestm/README.md`](kamestm/README.md) — KAME's
 STM core is dual-licensed and maintained as a standalone library, with its
@@ -433,17 +434,32 @@ For *what makes KAME's STM distinctive* among STMs (tree-structured /
 per-packet conflict granularity / bundling instead of read-write logs),
 see the [comparison tables in `kamestm/README.md`](kamestm/README.md#comparison-with-other-stm-designs).
 
-#### Formal verification (TLA+)
+#### Formal verification
 
-The STM *protocol* is formally specified and exhaustively model-checked with
-TLA+ / TLC for the documented finite thread counts and tree topologies. This is
-model checking of the protocol model, not a proof of the C++ implementation for
-arbitrary deployment sizes, compiler mappings, or real-time WCET:
+**From 9.2 beta (`RELEASE_9_2_BETA1`) on, the STM guarantees two properties**, for
+any number of threads, nodes and transactions, and any acyclic graph that changes
+while it is used (hard links, `insert()`, online insertion and `release()` included):
+
+- **Safety:** no update is lost, and every `Snapshot` shows the tree at one moment.
+- **Progress:** every transaction ends, with a commit or an exception.
+
+The conditions: both are proved in Lean 4 for models written from the C++, not for
+the C++ program itself.  Progress also needs that the negotiation lets the oldest
+transaction through in the long run, that threads keep running, and that priorities
+are equal: under constant load from higher priorities, lower ones make no progress,
+by design.  All the conditions, and what is wrong in earlier versions (9.1 included),
+are in [`kamestm/README.md`](kamestm/README.md#what-is-guaranteed-from-92-beta-on).
+
+The rest is model checking.  The STM *protocol* is formally specified and
+exhaustively model-checked with TLA+ / TLC for the documented finite thread counts
+and tree topologies. This is model checking of the protocol model, not a proof of the
+C++ implementation for arbitrary deployment sizes, compiler mappings, or real-time
+WCET:
 
 - **Layer 1 — `atomic_shared_ptr`:** tagged-pointer CAS protocol with local/global reference counting, drain release, and `scoped_atomic_view` ([spec](kamestm/tests/tlaplus/atomic_shared_ptr.tla)). Safety only — the bare primitive is intentionally *not* livelock-free.
 - **Layer 2 — bundle/unbundle + commit:** 2-/3-level subtree bundling with a livelock-free privileged-TID negotiate mechanism, static and dynamic (online insert/release) ([2-level](kamestm/tests/tlaplus/BundleUnbundle_2level_LLfree.tla), [3-level](kamestm/tests/tlaplus/BundleUnbundle_3level_LLfree.tla), [dynamic](kamestm/tests/tlaplus/BundleUnbundle_2level_LLfree_dynamic.tla)). Exhaustively model-checked **safe + livelock-free** without `CONSTRAINT` (the LL-free design makes the state space naturally finite — no artificial bound); the largest single exhaustive run reaches **~641 M distinct states** (3-level all-root, 15 h on the ISSP ohtaka supercomputer), over a billion across the LL-free configurations combined. (Raw state counts are **spec-version-specific** and shift as the spec evolves — see [kamestm/tests/VERIFICATION.md](kamestm/tests/VERIFICATION.md) §3–§4 for current-spec figures.) These are exhaustive results for the checked configurations (fixed thread counts and tree shapes), not an unbounded ∀-thread proof.
 - **Hard-link topologies:** multi-parent / one-child races that reproduce and fix a production abort via a Phase-4 reachability gate and a Phase-3 skip-Null fix (`kamestm/tests/tlaplus/BundleUnbundle_hardlink_*.tla`).
-- **Any number of threads, any shape:** a [Lean 4 proof](kamestm/tests/lean/README.md) that no update is lost, every snapshot is consistent, and every transaction ends, for a model of bundle, unbundle, commit, `insert()` (online too) and `release()`, hard links included. That all of them end while other threads go on rests on one long-run rule of the negotiation, which is taken for granted there.
+- **Any number of threads, any shape:** [Lean 4 proofs](kamestm/tests/lean/README.md) of what is guaranteed above.
 
 **Slide decks** — start at the **coverage overview** ([EN](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_overview_en.html) · [JA](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc_ja/slides_overview.html)), a hub linking every layer with a full coverage matrix. Individual decks (each with a Japanese counterpart under `doc_ja/`): [Layer 1](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer1_en.html), [Layer 2 base](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_en.html), [Layer 2 LLfree](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree.html), [3-level](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree_3level_en.html), [dynamic](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree_dynamic_en.html), [hard-link](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_hardlink_en.html).
 

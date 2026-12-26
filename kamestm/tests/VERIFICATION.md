@@ -1113,7 +1113,8 @@ It does not cover the negotiation, weak memory (§1), or the C++ program itself:
 the models are separate texts written from `transaction_impl.h`, as the TLA+ specs
 are.  The README sets them beside the C++ for a person to check.
 
-The models are KAME from 253903f72 on.  Writing them turned up defects in
+The models are KAME from 253903f72 on, that is, from 9.2 beta
+(`RELEASE_9_2_BETA1`).  Writing them turned up defects in
 `insert()` and `release()` that the specs of §3–§5 do not show, as they
 leave those details out.  `transaction_insert_release_test` reproduces them
 on the earlier versions.
