@@ -136,7 +136,18 @@ int main() {
         }
         check(tag() && (num_privileged() == s_one), "the claim is still there");
         Shot shot_super = tr.newTransactionUsingSnapshotFor( *s_root);
+#if KAME_STM_COMPACT_STATE
+        // Without a lock-free 64-bit atomic (i386/i486, ARMv5/v6, RV32, MIPS32)
+        // the stamp has no kind bits: is_priv_stamp() is false for every
+        // stamp, so the per-Linkage privilege claim() plants cannot be told
+        // from a plain tag.  The negotiation inside ++tr then finds no Reserved
+        // stamp of ours and drops the privilege, as it must -- the real claim
+        // path never sets it in this mode (\sa kamestm_tests_need_prio in
+        // CMakeLists.txt).  Only the tags are ours to keep here.
+        check(tr.m_tagged_linkages.size(), "and after a new snapshot for it (tags; no privilege without kind bits)");
+#else
         check(tr.m_registered_privileged && tr.m_tagged_linkages.size(), "and after a new snapshot for it");
+#endif
         check( !shot_super.m_registered_privileged, "which does not have it");
     }
     check(cleared(), "cleared once, after copies");
