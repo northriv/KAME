@@ -120,6 +120,34 @@ int main() {
 
     // The node must remain fully usable.
     dev->iterate_commit([&](Tr &tr){ tr[ *dev].m_x++; });
+
+    // dev leaves root between two attempts, as a driver that is deleted while its
+    // record is analyzed.  secondarydriverinterface.h catches this exception;
+    // until 2026-12-26 it ended the program, thrown in a noexcept constructor.
+    {
+        Tr tr( *dev);
+        tr[ *dev].m_x++;
+        root->release(dev);
+        bool caught = false;
+        try {
+            tr.newTransactionUsingSnapshotFor( *root);
+        }
+        catch(MyNode::NodeNotFoundError &) {
+            caught = true;
+        }
+        std::printf("  node that has left the supernode    : %s\n",
+                    caught ? "NodeNotFoundError" : "NO EXCEPTION");
+        if( !caught) ++failures;
+    }
+    if(dev_slot.load() || root->m_link->m_transaction_started_time.load()) {
+        std::printf("    FAIL: a stamp was left behind after the exception.\n");
+        ++failures;
+    }
+    dev->iterate_commit([&](Tr &tr){ tr[ *dev].m_x++; });
+    if(Transactional::Snapshot<MyNode>( *dev)[ *dev].m_x != 2) {
+        std::printf("    FAIL: a write of the transaction given up is there.\n");
+        ++failures;
+    }
     std::printf(failures ? "FAILED\n" : "PASSED\n");
     return failures ? 1 : 0;
 }

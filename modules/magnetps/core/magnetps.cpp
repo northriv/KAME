@@ -205,7 +205,7 @@ bool
 XMagnetPS::isSafeConditionSatisfied(const Snapshot &shot, const Snapshot &shot_entries) {
 	if(shared_ptr<XScalarEntry> entry = shot[ *m_safeCond1Entry]) {
 		try {
-			double x = shot_entries[ *entry->value()];
+			double x = shot_entries.at( *entry->value());
 			if((x >= shot[ *m_safeCond1Max]) || (x <= shot[ *m_safeCond1Min]))
 				return false;
 		}
@@ -214,7 +214,7 @@ XMagnetPS::isSafeConditionSatisfied(const Snapshot &shot, const Snapshot &shot_e
 	}
 	if(shared_ptr<XScalarEntry> entry = shot[ *m_safeCond2Entry]) {
 		try {
-			double x = shot_entries[ *entry->value()];
+			double x = shot_entries.at( *entry->value());
 			if((x >= shot[ *m_safeCond2Max]) || (x <= shot[ *m_safeCond2Min]))
 				return false;
 		}
@@ -223,7 +223,7 @@ XMagnetPS::isSafeConditionSatisfied(const Snapshot &shot, const Snapshot &shot_e
 	}
 	if(shared_ptr<XScalarEntry> entry = shot[ *m_safeCond3Entry]) {
 		try {
-			double x = shot_entries[ *entry->value()];
+			double x = shot_entries.at( *entry->value());
 			if((x >= shot[ *m_safeCond3Max]) || (x <= shot[ *m_safeCond3Min]))
 				return false;
 		}
@@ -236,7 +236,7 @@ bool
 XMagnetPS::isPersistentStabilized(const Snapshot &shot, const Snapshot &shot_entries, const XTime &pcsh_off_time) {
 	if(shared_ptr<XScalarEntry> entry = shot[ *m_persistentCondEntry]) {
 		try {
-			double x = shot_entries[ *entry->value()];
+			double x = shot_entries.at( *entry->value());
 			if(x >= shot[ *m_persistentCondMax])
 				return false;
 		}
@@ -251,7 +251,7 @@ bool
 XMagnetPS::isNonPersistentStabilized(const Snapshot &shot, const Snapshot &shot_entries, const XTime &pcsh_on_time) {
 	if(shared_ptr<XScalarEntry> entry = shot[ *m_nonPersistentCondEntry]) {
 		try {
-			double x = shot_entries[ *entry->value()];
+			double x = shot_entries.at( *entry->value());
 			if(x <= shot[ *m_nonPersistentCondMin])
 				return false;
 		}

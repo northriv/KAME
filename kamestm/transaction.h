@@ -1639,7 +1639,12 @@ public:
     Snapshot(const Snapshot&x) noexcept = default;
     Snapshot(Snapshot&&x) noexcept = default;
     Snapshot& operator=(const Snapshot&x) noexcept = default;
-    Snapshot(Node<XN> &node, const Snapshot &x) noexcept : Snapshot(x) {
+    //! The part of \a x at \a node and below.
+    //! \throw NodeNotFoundError if \a node is not in \a x.  Not noexcept: the
+    //! caller has to be able to catch it (a driver that has left the list).
+    //! A child that \a x has below another node too may not be found in the part
+    //! (README, Limits).
+    Snapshot(Node<XN> &node, const Snapshot &x) : Snapshot(x) {
         // View the same snapshot through \a node: copy all base fields,
         // then redirect m_packet to the node-local view. m_serial /
         // m_started_time / m_tid_bitset stay identical to x.
@@ -1686,6 +1691,7 @@ public:
     }
 
     //! \return Payload instance for \a node, which should be included in the snapshot.
+    //! noexcept: the program ends if it is not.  Use at() where it may not be.
     template <class T>
     const typename T::Payload &operator[](const shared_ptr<T> &node) const noexcept {
         return operator[](const_cast<const T&>( *node));
@@ -2714,6 +2720,8 @@ public:
     }
     //! Prepares for a next transaction after taking a snapshot for \a supernode.
     //! \return a snapshot for \a supernode.
+    //! \throw NodeNotFoundError if the node of this transaction is no longer below
+    //! \a supernode.  Only destroy the transaction then.
     Snapshot<XN> newTransactionUsingSnapshotFor(Node<XN> &supernode) {
         Snapshot<XN> shot( *this); //for node persistence.
         Node<XN> &node(this->m_packet->node());
