@@ -1751,9 +1751,13 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
 
     //Unload the packet of the released node.
     // Move the pre-loaded view directly into scope (0 atomic ops).
+    // with_negotiate=true: no outer scope covers this linkage.  Waiting here is
+    // safe: the commitment above has written the packet of before the release, so
+    // \a var is still found there by whoever we wait for.
     ScopedNegotiateLinkage<XN> scope(var->m_link, tr, -1,
         std::move(nullsubwrapper),
-        ScopedNegotiateLinkage<XN>::TagMode::OnExit);
+        ScopedNegotiateLinkage<XN>::TagMode::OnExit,
+        2.0f, /*with_negotiate=*/true);
     if( !scope.compareAndSetWithHint(newsubwrapper, tr.m_started_time)) {
         tr.m_oldpacket = make_local_shared<Packet>( *tr.m_oldpacket); //Following commitment should fail.
         return false; // destructor tags
