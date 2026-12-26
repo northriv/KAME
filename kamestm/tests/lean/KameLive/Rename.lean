@@ -27,6 +27,7 @@ def rG : Goal n α → Goal n α
   | .unload u => .unload (rU ρ u)
   | .online j => .online (rJ ρ j)
   | .attach j w q => .attach (rJ ρ j) (rW ρ w) (rK ρ q)
+  | .raise => .raise
 def rC : Caller n α → Caller n α
   | .snapshot => .snapshot
   | .online j => .online (rJ ρ j)
@@ -238,6 +239,9 @@ theorem committed_re {m : Mem n α} {tx : Tx n α} {x next goal} :
     rw [renew_re, hs]; rfl
   | attach j w q =>
     show ((rM ρ (ρ m.next) m).set x (.own ((rK ρ next).renew (ρ m.next) [])), Pc.attach tx { rJ ρ j with old := (rK ρ next).renew (ρ m.next) [] } (rW ρ w) (rK ρ q), Event.silent) = _
+    rw [renew_re, hs]; rfl
+  | raise =>
+    show ((rM ρ (ρ m.next) m).set x (.own ((rK ρ next).renew (ρ m.next) [])), Pc.idle, Event.silent) = _
     rw [renew_re, hs]; rfl
 
 omit hi h0 in

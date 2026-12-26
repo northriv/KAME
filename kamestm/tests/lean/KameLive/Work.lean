@@ -20,7 +20,7 @@ def gpath : Goal n α → List (Fin n)
   | _ => []
 /-- The place after a successful commit in the middle. -/
 def after (tx : Tx n α) (o : Packet n α) : Goal n α → Pc n α
-  | .done => .idle
+  | .done | .raise => .idle
   | .unload u => .unload tx o u
   | .online j => .gather tx { j with old := o }
   | .attach j w q => .attach tx { j with old := o } w q
@@ -248,7 +248,8 @@ theorem release_next {tx : Tx n α} {L : Live n α} {old nx path c keep ops} (hi
     ∃ L1, KameLive.next ord L = some (L1, .silent) ∧ Inv t w L1 ∧ SameBut L L1 ∧
       (((∃ s, old.slot path c = .pkt s) ∧ ((L1.pc = .commit tx old old (.unload ⟨dest tx.node path, c, L.mem.link c, keep, nx, ops, path⟩)) ∨
           (L1.pc = .idle ∧ (L.mem.link c).content.inside (dest tx.node path) keep ≠ true))) ∨
-       ((∀ s, old.slot path c ≠ .pkt s) ∧ ((L1.pc = edit tx old nx ops ∧ (L.mem.link c).content.left (dest tx.node path) keep = true) ∨ L1.pc = .idle))) := by
+       ((∀ s, old.slot path c ≠ .pkt s) ∧ ((L1.pc = edit tx old nx ops ∧ (L.mem.link c).content.left (dest tx.node path) keep = true) ∨
+          (L1.pc = .commit tx old old .raise ∧ (L.mem.link c).content.left (dest tx.node path) keep ≠ true)))) := by
   have hne : L.pc ≠ .idle := by rw [hpc]; nofun
   have key : ∀ pc', step L.mem L.pc (choose ord L) = some (L.mem, pc', .silent) → ∃ L1, KameLive.next ord L = some (L1, .silent) ∧ Inv t w L1 ∧ SameBut L L1 ∧ L1.pc = pc' := fun pc' h => by
     obtain ⟨L1, h1, h2, h3, h4⟩ := go hi hne h
@@ -268,8 +269,8 @@ theorem release_next {tx : Tx n α} {L : Live n α} {old nx path c keep ops} (hi
     by_cases hl : (L.mem.link c).content.left (dest tx.node path) keep = true
     · obtain ⟨L1, h1, h2, h3, h4⟩ := key (edit tx old nx ops) (by rw [hc, hpc]; simp only [step, hsl]; exact ite_eq_left hl)
       exact ⟨L1, h1, h2, h3, .inr ⟨nofun, .inl ⟨h4, hl⟩⟩⟩
-    · obtain ⟨L1, h1, h2, h3, h4⟩ := key .idle (by rw [hc, hpc]; simp only [step, hsl]; exact ite_eq_right hl)
-      exact ⟨L1, h1, h2, h3, .inr ⟨nofun, .inr h4⟩⟩
+    · obtain ⟨L1, h1, h2, h3, h4⟩ := key (.commit tx old old .raise) (by rw [hc, hpc]; simp only [step, hsl]; exact ite_eq_right hl)
+      exact ⟨L1, h1, h2, h3, .inr ⟨nofun, .inr ⟨h4, hl⟩⟩⟩
 
 theorem beaten_edit {old : Packet n α} : ∀ (N : Nat) {L : Live n α} {nx ops}, ops.length < N → Inv t w L → L.pc = edit (.tree x f ops0) old nx ops → Beaten ix W0 x L old →
     Fins ord (.tree x f ops0) ix W0 L := by
@@ -289,11 +290,11 @@ theorem beaten_edit {old : Packet n α} : ∀ (N : Nat) {L : Live n α} {nx ops}
     · obtain ⟨L1, h2, h3, h4, h5⟩ := release_next (ord := ord) hi (hpc.trans h)
       have hb1 := hb.same h4.mem
       refine Fins.back (.one h2) ?_
-      rcases h5 with ⟨_, h5 | ⟨h5, _⟩⟩ | ⟨_, ⟨h5, _⟩ | h5⟩
+      rcases h5 with ⟨_, h5 | ⟨h5, _⟩⟩ | ⟨_, ⟨h5, _⟩ | ⟨h5, _⟩⟩
       · exact beaten_commit hb1 h5 (by unfold choose; rw [h5])
       · exact ⟨L1, .refl, .inr ⟨h5, hb1.wt⟩⟩
       · exact ih (by omega) h3 h5 hb1
-      · exact ⟨L1, .refl, .inr ⟨h5, hb1.wt⟩⟩
+      · exact beaten_commit hb1 h5 (by unfold choose; rw [h5])
 
 /-! ## With the root as it was -/
 
@@ -567,10 +568,14 @@ theorem release_fin {N} (hK : Cont ord t w x f ops0 W0 N) {L : Live n α} {old n
     have hx := hw.own ⟨c, hk, hw.on c hk ⟨path, by rw [hd]; exact hsh.aon _ _ _ h4⟩⟩
     obtain ⟨q0, hq0⟩ := own_of_par hx
     cases Latest.det (.own hq0) hq
-    refine Fins.step n1 (fun _ => by rw [hpc]; exact ⟨hsl, .inr hq0⟩) ?_
-    rcases h with ⟨h, _⟩ | h
-    · exact hK L1 _ nx ops done hj hops i1 h hw1
-    · exact .inl h
+    rcases h with ⟨h, hl⟩ | ⟨h, _⟩
+    · exact Fins.step n1 (fun _ => by rw [hpc]; exact ⟨hsl, hl⟩) (hK L1 _ nx ops done hj hops i1 h hw1)
+    · -- changed since it was inserted: the commit in the middle succeeds, and an exception ends it
+      have hq1 : (L1.mem.link x).content = .own old := by rw [b1.mem]; exact hq0
+      have hn := next_eq (ord := ord) (L := L1) (m' := L1.mem.set x (.own (old.renew L1.mem.next []))) (pc' := .idle) (e := .silent)
+        (by rw [h]; nofun) (by
+          rw [show choose ord L1 = .ok by unfold choose; rw [h], h]; simp only [step]; rw [hq1]; exact ite_eq_left rfl)
+      exact Fins.back (.one n1) ⟨L1, .refl, .inl ⟨_, _, hn, .inr ⟨tick_pc, by rw [h]; exact hq1⟩⟩⟩
 
 /-- From where it goes on with the changes, it ends. -/
 theorem cont_all (hact : ∀ p c, (⟨p, .online c⟩ : Op n α) ∈ ops0 → ∃ rk : Fin n → Nat, Acts ord rk t w c ∧ rk c < rk x) :

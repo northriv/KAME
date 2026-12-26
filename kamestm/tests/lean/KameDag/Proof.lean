@@ -345,6 +345,7 @@ theorem step_tx {m m' : Mem n α} {pc pc' : Pc n α} {ch e} (h : step m pc ch = 
     intro tx x next goal h1 h
     cases goal with
     | done => cases h; exact .inr ⟨tx, h1, .inr rfl, nofun, fun tx' h => by cases h; exact ⟨rfl, rfl⟩⟩
+    | raise => cases h; exact stay h1 (.inr rfl) nofun nofun
     | _ => cases h; exact stay h1 (.inl rfl) nofun nofun
   cases pc with
   | idle => cases ch <;> simp only [step, reduceCtorEq] at h; cases h; exact .inl ⟨_, rfl, rfl⟩

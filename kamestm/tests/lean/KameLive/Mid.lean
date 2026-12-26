@@ -74,10 +74,11 @@ structure Aft (ord : Fin n → List (Fin n)) (t : Fin k) (w : World n α) (tx : 
   skip : ∀ j, goal = .online j → ∀ L : Live n α, Inv t w L → L.pc = edit tx j.old j.new j.ops → Stops ord L
 
 theorem aft_done {tx : Tx n α} : Aft ord t w tx .done := ⟨fun _ _ _ _ _ h _ => (by cases h), nofun⟩
+theorem aft_raise {tx : Tx n α} : Aft ord t w tx .raise := ⟨fun _ _ _ _ _ _ h => stops_idle h, nofun⟩
 theorem aft_step {tx : Tx n α} {goal} (hA : Aft ord t w tx goal) {L : Live n α} (hi : Inv t w L) (hne : L.pc ≠ .idle) {x nx}
     (hs : step L.mem L.pc (choose ord L) = some (committed L.mem tx x nx goal)) : Stops ord L := by
   cases goal with
-  | done => exact stops_last (next_eq hne hs) tick_pc
+  | done | raise => exact stops_last (next_eq hne hs) tick_pc
   | unload | online | attach =>
     obtain ⟨L1, h1, h2, h3, _⟩ := go hi hne hs
     exact stops_head h1 (hA.goes L1 L.mem x nx h2 rfl h3)
@@ -261,7 +262,7 @@ theorem edit_cases {tx : Tx n α} {old : Packet n α} : ∀ (ops : List (Op n α
 
 /-- How many changes are left. -/
 def rests : Goal n α → Nat
-  | .done => 0
+  | .done | .raise => 0
   | .unload u => u.ops.length
   | .online j | .attach j _ _ => j.ops.length
 
@@ -320,6 +321,7 @@ theorem gather_stops {tx : Tx n α} {N} (hE : Rest ord t w tx N) {L : Live n α}
 theorem aft_all {tx : Tx n α} {N} (hE : Rest ord t w tx N) {goal : Goal n α} (hj : rests goal < N) : Aft ord t w tx goal := by
   cases goal with
   | done => exact aft_done
+  | raise => exact aft_raise
   | unload u => exact ⟨fun L m x nx hi _ hpc => unload_stops hE hj hi hpc, nofun⟩
   | online j =>
     exact ⟨fun L m x nx hi _ hpc => gather_stops hrk hord (j := { j with old := nx.renew m.next [] }) hE hj hi hpc,
@@ -333,14 +335,14 @@ theorem release_stops {tx : Tx n α} {N} (hE : Rest ord t w tx N) {L : Live n α
     obtain ⟨L1, h1, h2, h3, _⟩ := go hi hne h; exact stops_last h1 h3
   have hc : choose ord L = .ok := by unfold choose; rw [hpc]
   have nop : (∀ s, old.slot path c ≠ .pkt s) → Stops ord L := fun h => by
-    have hs : step L.mem L.pc (choose ord L) = if (L.mem.link c).content.left (dest tx.node path) keep then some (L.mem, edit tx old nx ops, .silent) else some (L.mem, .idle, .silent) := by
+    have hs : step L.mem L.pc (choose ord L) = if (L.mem.link c).content.left (dest tx.node path) keep then some (L.mem, edit tx old nx ops, .silent) else some (L.mem, .commit tx old old .raise, .silent) := by
       rw [hc, hpc]
       cases e : old.slot path c with
       | pkt s => exact absurd e (h s)
       | no | null => simp only [step, e]
     by_cases hl : (L.mem.link c).content.left (dest tx.node path) keep = true
     · obtain ⟨L1, h1, h2, h3, _⟩ := go hi hne (hs.trans (ite_eq_left hl)); exact stops_head h1 (hE _ _ _ _ hj h2 h3)
-    · exact idl (hs.trans (ite_eq_right hl))
+    · obtain ⟨L1, h1, h2, h3, _⟩ := go hi hne (hs.trans (ite_eq_right hl)); exact stops_head h1 (commit_stops aft_raise h2 h3)
   cases hsl : old.slot path c with
   | no | null => exact nop fun s e => by rw [hsl] at e; cases e
   | pkt s =>

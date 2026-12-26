@@ -294,6 +294,9 @@ inductive Goal (n : Nat) (α : Type) where
   | online (j : Job n α)
   /-- It was the second one: attach the child collected (wrapper `w`, packet `q`) to the parent. -/
   | attach (j : Job n α) (w : Wrap n α) (q : Packet n α)
+  /-- Tried to release a child that it had inserted online and changed since.  If the commit in the middle (`renewRoot`
+  in `release()`) finds the root as it was, the transaction ends with an exception. -/
+  | raise
 
 /-- Why a thread is walking up the parents. -/
 inductive Why (n : Nat) (α : Type) where
@@ -510,6 +513,7 @@ def committed (m : Mem n α) (tx : Tx n α) (x : Fin n) (next : Packet n α) :
   | .attach j w q =>
       let next := next.renew m.next []
       (m.set x (.own next), .attach tx { j with old := next } w q, .silent)
+  | .raise => (m.set x (.own (next.renew m.next [])), .idle, .silent)
 
 /-- An online insertion has found the latest packet of the child, `q`.  If it is `missing`, the child is bundled
 first. -/
@@ -683,7 +687,7 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
           else some (m, .idle, .silent)                   -- the commit will fail
       | _ =>                                              -- this transaction has inserted the child online
           if w.content.left p keep then some (m, edit tx old new ops, .silent) -- as inserted: only off the list
-          else some (m, .idle, .silent)                   -- changed here (an exception), or taken by others
+          else some (m, .commit tx old old .raise, .silent) -- changed here (an exception), or taken by others
   | .release _ _ _ _ _ _ _, .fail => some (m, .idle, .silent)
 
   -- Leave the packet with the released child.  If this succeeds, go on with the other changes.

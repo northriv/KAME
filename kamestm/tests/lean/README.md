@@ -68,7 +68,7 @@ CAS may fail even if nothing has changed.
 | `release()` (1) | Change the thread's own copy, and read the wrapper of the child | `Node::release` | `edit`, `release` |
 | `release()` (2) | A commit of the *old* contents in a new packet, so that others who have read the old one fail | the `commit(tr)` in `Node::release` | `commit` with `unload` |
 | `release()` (3) | A CAS leaves the last packet in the child's own wrapper | the last CAS of `Node::release` | `unload` |
-| `release()` of a node inserted online by the same transaction | If its wrapper is as the insertion left it, the node is only taken off the list.  If the transaction has changed the node: an exception.  If another thread has taken it: failure | `inserted_online`, `m_inserted_online` in `Node::release` | `release`, `Tx.placed`, `Content.left` |
+| `release()` of a node inserted online by the same transaction | If its wrapper is as the insertion left it, the node is only taken off the list.  If not, a commit of the *old* contents in a new packet: if it succeeds, the transaction itself has changed the node, and there is an exception; if another thread has taken the node, it fails | `inserted_online`, `m_inserted_online`, `renewRoot` in `Node::release` | `release`, `Tx.placed`, `Content.left`, `commit` with `raise` |
 | Online insertion (1) | Add a null slot to the thread's own copy, and commit the *old* contents in a new packet | the first `renewRoot` in `Node::insert` | `edit`, `commit` with `online` |
 | Online insertion (2) | Collect the latest packet of the child: take it out of another parent, bundle it if it is `missing` | `bundle_subpacket(0, …)` | `gather`, `climb`, `enter` |
 | Online insertion (3) | Commit the old contents in a new packet once more | the second `renewRoot` | `commit` with `attach` |
@@ -151,7 +151,8 @@ Theorems 10 to 12 are about other threads that go on for ever.
 
 An exception (`Threw`) means that the transaction cannot go on because of what it does itself, however often it
 is tried: a path that leads nowhere, inserting a node twice into one parent, releasing a node that it has
-inserted online and changed, and so on.  A commit lost to another thread does not count as one.
+inserted online and changed, and so on.  In the last case the C++ throws after a commit in the middle has succeeded;
+if that commit is lost, it is not an exception.  A commit lost to another thread never counts as one.
 
 Hypotheses: the shape has no cycle; the C++ lists every child; and a CAS does not fail if the wrapper is the
 expected one.  In 11 to 13, the transaction does not try to insert online its own root or a node above it
@@ -237,7 +238,8 @@ Left out:
 
 ## 4. Defects found on the way
 
-All of them are fixed.  `transaction_insert_release_test` reproduces each but W on the version before its fix.
+All of them are fixed.  `transaction_insert_release_test` reproduces each but W and Y on the version
+before its fix.
 
 | | When | What happened | Fixed in |
 |---|---|---|---|
@@ -290,7 +292,13 @@ And one is in the check for cycles, which the models leave out too.  It was foun
 |---|---|---|---|
 | X | A transaction from `R` inserts `A` into `M`, and then `V` into `A`, where `M` is a child of both `R` and `V`, and `V` has the packet of `M` | `insert()` throws only in the next attempt, as this one cannot commit.  A third `insert()` in the same attempt can overflow the stack | 3309af66b |
 
-What is left: under ThreadSanitizer, an operation on such trees still takes seconds now and then, 5.5 seconds at
+And one is in a constructor that the models leave out.  `transaction_reanchor_test` reproduces it; one thread is enough:
+
+| | When | What happened | Fixed in |
+|---|---|---|---|
+| Y | `Snapshot(node, shot)`, or `newTransactionUsingSnapshotFor(supernode)`, after `node` has been released from the part of the tree that the snapshot shows | The constructor was `noexcept`, so that `NodeNotFoundError` could not be caught, and the program ended | d19d776cc |
+
+What is left from W: under ThreadSanitizer, an operation on such trees still takes seconds now and then, 5.5 seconds at
 most so far.  All of them ended.
 
 Some limitations are no defects, but good to know:
@@ -302,6 +310,8 @@ Some limitations are no defects, but good to know:
   commit.
 - A node that a transaction has inserted online and changed, or any node below it, can be released only after
   the commit (`std::invalid_argument`).
+- `Snapshot(node, shot)`, the part of a larger snapshot, may lack a child that has another parent outside that part
+  ([Limits](../../README.md#limits)).  The theorems are about snapshots taken from a node itself.
 
 ## 5. Guarding against mistakes in the models
 
@@ -309,6 +319,9 @@ Some limitations are no defects, but good to know:
 every reachable state of 38 small configurations with TLC and with Lean's own `step`.  The number of states
 and the depth agree in all of them (up to 83,101 states), with no violation.  This says that the two models
 are the same, not that they are the same as the C++.
+
+The commit before the exception in `release()` (section 1) was added to both models on 2026-12-26.  Before, they ended
+with the exception at once.  Six more configurations where it happens agree too (up to 14,102 states).
 
 **Broken rules.**  49 variants of `KameDag` were made, each with one rule broken.  (This was before two rules
 were added: that Phase 3 only checks a null slot if the child has its tag already, and that an online insertion
@@ -337,7 +350,8 @@ Theorem 2 rests on the proof alone.
 - One thread did 18,000 random sequences of operations in the model and in the C++, with `release()` and online
   insertions.  The number of times around the loops of `bundle()`, the number of attempts, how each ended and
   the values read were the same in 17,963.  The other 37 are the case of section 3 where the C++ throws an
-  exception and the model goes on.  Both end.
+  exception and the model goes on.  Both end.  The model with the commit before the exception in `release()` gives the
+  same results.
 - The other threads were stopped anywhere, and one went on alone, about 470,000 times.  It always ended, after
   at most 4 attempts.  For 41 larger ones there is no result, as the model takes too long to compute.
 - 22 variants, each with one definition or rule changed: the proof fails for all of them.

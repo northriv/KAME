@@ -68,6 +68,7 @@ def CommitInv (m : Mem n α) (g : Ghost n k) (tx : Tx n α) (old next : Packet n
         Rel m g x (f (old.view x)) old u.new u.path u.c u.keep u.ops total
     | .online j => next = old ∧ j.old = old ∧ JobInv m g (.tree x f total) j
     | .attach j w q => next = old ∧ j.old = old ∧ JobInv m g (.tree x f total) j ∧ NoSlot j ∧ Fresh m g x j w q
+    | .raise => next = old
 
 def UnloadInv (m : Mem n α) (g : Ghost n k) (tx : Tx n α) (old : Packet n α) (u : Unload n α) : Prop :=
   match tx with
@@ -435,6 +436,7 @@ theorem CommitInv.stable (hm : MemInv m g w) (hr : Rely t τ m g m' g') {tx} {ol
     | unload u => exact ⟨h.1, h.2.1, hr.lt h.2.2.1, h.2.2.2.1, h.2.2.2.2.stable hm hr h.1.1⟩
     | online j => exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.stable hm hr⟩
     | attach j w q => exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1.stable hm hr, h.2.2.2.2.1, h.2.2.2.2.2.stable hr⟩
+    | raise => exact h
 
 theorem UnloadInv.stable (hm : MemInv m g w) (ht : τ ≠ t) (hr : Rely t τ m g m' g') {tx} {old : Packet n α} {u}
     (h : UnloadInv m g tx old u) : UnloadInv m' g' tx old u := by

@@ -116,13 +116,12 @@ theorem threw_re {ρ : Nat → Nat} (hr : Map ρ) {m m2 : Mem n α} {pc : Pc n �
   · obtain ⟨tx, q, rfl⟩ := he; exact trivial
   cases pc with
   | release tx old nx path c keep ops =>
-    have h : (∀ s, old.slot path c ≠ .pkt s) ∧ ((m.link c).content.left (dest tx.node path) keep = true ∨ (m.link tx.node).content = .own old) := by
+    have h : (∀ s, old.slot path c ≠ .pkt s) ∧ (m.link c).content.left (dest tx.node path) keep = true := by
       cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-    have h' : (∀ s, (rK ρ old).slot path c ≠ .pkt s) ∧ ((m2.link c).content.left (dest tx.node path) (rK ρ keep) = true ∨ (m2.link tx.node).content = .own (rK ρ old)) := by
-      refine ⟨fun s hs => ?_, h.2.imp (fun h2 => ?_) fun h2 => ?_⟩
+    have h' : (∀ s, (rK ρ old).slot path c ≠ .pkt s) ∧ (m2.link c).content.left (dest tx.node path) (rK ρ keep) = true := by
+      refine ⟨fun s hs => ?_, ?_⟩
       · rw [rK_slot] at hs; obtain ⟨q, hq, _⟩ := rS_pkt.mp hs; exact h.1 q hq
-      · rw [hl c (.inl rfl)]; show (rO ρ _).left _ _ = true; rw [rO_left hr.inj]; exact h2
-      · rw [hl _ (.inr rfl)]; show rO ρ _ = _; rw [h2]; rfl
+      · rw [hl c rfl]; show (rO ρ _).left _ _ = true; rw [rO_left hr.inj]; exact h.2
     cases e <;> first | exact h' | exact trivial
   | unload tx old u =>
     have h : m.link u.c = u.wrap := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
@@ -150,7 +149,24 @@ theorem threw_re {ρ : Nat → Nat} (hr : Map ρ) {m m2 : Mem n α} {pc : Pc n �
         unfold isMine
         rw [show m2.link (rJ ρ j).c = (rM ρ 0 m).link (rJ ρ j).c from hl j.c (.inr rfl)]
       cases e <;> first | exact h' | exact trivial
+    | raise =>
+      have h : (m.link tx.node).content = .own old := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
+      have h' : (m2.link tx.node).content = .own (rK ρ old) := by rw [hl _ (.inl rfl)]; show rO ρ _ = _; rw [h]; rfl
+      cases e <;> first | exact h' | exact trivial
     | _ => cases e <;> first | exact h.elim | exact trivial
+  | unbundle why es me =>
+    cases why with
+    | commit tx old nx goal =>
+      cases goal with
+      | raise =>
+        cases es with
+        | nil =>
+          have h : m.link me.node = me.wrap := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
+          have h' : m2.link me.node = rW ρ me.wrap := by rw [hl _ rfl, h]
+          cases e <;> first | exact h' | exact trivial
+        | cons e' es => cases e <;> first | exact h.elim | exact trivial
+      | _ => cases es <;> cases e <;> first | exact h.elim | exact trivial
+    | _ => cases es <;> cases e <;> first | exact h.elim | exact trivial
   | _ => cases e <;> first | exact h.elim | exact trivial
 
 /-- The event `E` is `E` under other names, too. -/

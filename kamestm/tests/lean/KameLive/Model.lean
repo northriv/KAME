@@ -238,10 +238,13 @@ node that it has inserted online and changed is released, and so on (where `edit
 def Threw (m : Mem n α) : Pc n α → Event n α → Prop
   -- has the `Snapshot`, and went on to the changes at once
   | _, .snapshot _ _ => True
-  -- releases a child inserted online.  The child is as it was inserted, or the root is as it was (`renewRoot`
-  -- succeeds)
-  | .release tx old _ path c keep _, _ => (∀ s, old.slot path c ≠ .pkt s) ∧
-      ((m.link c).content.left (dest tx.node path) keep = true ∨ (m.link tx.node).content = .own old)
+  -- released a child inserted online, and went on to the next change (the child is as it was inserted)
+  | .release tx old _ path c keep _, _ => (∀ s, old.slot path c ≠ .pkt s) ∧ (m.link c).content.left (dest tx.node path) keep = true
+  -- tried to release a child that it had inserted online and changed since.  The commit in the middle (`renewRoot`) has
+  -- succeeded, so there is an exception.  The second is for a root bundled into a parent (the CAS that takes it out is
+  -- the commit too)
+  | .commit tx old _ .raise, _ => (m.link tx.node).content = .own old
+  | .unbundle (.commit _ _ _ .raise) [] me, _ => m.link me.node = me.wrap
   -- has left the packet with the child released, or has attached the child, and went on to the next change
   | .unload _ _ u, _ => m.link u.c = u.wrap
   | .attach _ j w _, _ => m.link j.c = w
@@ -275,7 +278,7 @@ def Uses (ord : Fin n → List (Fin n)) (pc : Pc n α) (a : Fin n) : Prop := mat
   | .unbundle _ es me => match es with
     | e :: _ => a = e.node
     | [] => a = me.node
-  | .release tx _ _ _ c _ _ => a = c ∨ a = tx.node
+  | .release _ _ _ _ c _ _ => a = c
   | .unload _ _ u => a = u.c
   | .gather _ j | .attach _ j _ _ => a = j.c
 

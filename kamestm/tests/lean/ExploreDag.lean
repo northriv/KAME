@@ -56,6 +56,7 @@ def tabG : Goal n Nat → Goal n Nat
   | .unload u => .unload (tabU u)
   | .online j => .online (tabJ j)
   | .attach j w q => .attach (tabJ j) (tabW w) (tabQ q)
+  | .raise => .raise
 def tabY : Why n Nat → Why n Nat
   | .snapshot tx => .snapshot tx
   | .promote tx => .promote tx
@@ -128,6 +129,7 @@ def tG : Goal n Nat → Out
   | .unload u => tU u ∘ num 1
   | .online j => tJ j ∘ num 2
   | .attach j w q => tQ q ∘ tW w ∘ tJ j ∘ num 3
+  | .raise => num 4
 def tY : Why n Nat → Out
   | .snapshot _ => num 0
   | .promote _ => num 1

@@ -181,6 +181,10 @@ theorem plain_over {tx : Tx n α} (hp : Plain tx) {L L1 : Live n α} {ch e} (hb 
         rcases hb with hb | ⟨_, rfl⟩
         · exact hb
         · cases e <;> first | exact h3 | exact h4.2 _ _ rfl
+      case unbundle why es me =>
+        rcases hb with hb | ⟨_, _, rfl⟩
+        · cases why <;> first | exact hb.elim | (cases e <;> first | exact h3 | exact h4.2 _ _ rfl)
+        · cases e <;> first | exact h3 | exact h4.2 _ _ rfl
       all_goals cases e <;> first | exact h3 | exact h4.2 _ _ rfl | exact hb.elim id id
     · rw [h1] at h4; cases h4
 end KameLive

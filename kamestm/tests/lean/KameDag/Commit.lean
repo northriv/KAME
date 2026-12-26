@@ -226,6 +226,11 @@ theorem commit_ok [DecidableEq α] (hm : MemInv m g w) {x f total} {old next : P
         rw [renew_nil]; exact hno r1 s h8
     · show _ < (g.commit m x none).born (dest x j.path); rw [born_in hin]; exact hfr.1
     · show _ < ((m.set x _).link x).id; rw [set_same]; exact hfr.1
+  | raise =>
+    cases hc
+    intro _ _ _ e; cases e
+    obtain ⟨h1, h2⟩ := stamp_write hm t [] (z := none) hq hs hdet
+    exact ⟨_, h1, trivial, fun τ _ => h2 (by simp) τ⟩
 
 variable [DecidableEq α]
 
@@ -310,7 +315,7 @@ theorem fine_release (hm : MemInv m g w) {tx : Tx n α} {old new : Packet n α} 
             have h1 := (hcl.now h _ _ _ hq).1
             rw [hl] at h1; cases h1; rfl
           · exact hgo l c' s hm'
-        · exact fine_same hm trivial rfl
+        · exact fine_same hm ⟨hs, rfl⟩ rfl
     · exact fine_same hm trivial rfl
 
 theorem fine_unload (hm : MemInv m g w) {tx : Tx n α} {old : Packet n α} {u}

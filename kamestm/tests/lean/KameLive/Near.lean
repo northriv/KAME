@@ -56,7 +56,7 @@ theorem step_near (h : NearM S m m2) {pc : Pc n α} (hu : ∀ a, Uses ord pc a �
   | idle => cases ch <;> first | exact trivial | exact ⟨h, rfl⟩
   | crashed => cases ch <;> exact trivial
   | release tx old nx path c keep ops =>
-    have hl := h.2 _ (hu c (.inl rfl))
+    have hl := h.2 _ (hu c rfl)
     cases ch <;> simp only [step] <;> try exact trivial
     · rw [hl]; split
       · exact nearR_ite .rfl (fun _ => ⟨h, rfl⟩) fun _ => ⟨h, rfl⟩

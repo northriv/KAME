@@ -190,6 +190,7 @@ theorem mine_committed (hm : MemInv m g w) (hw : WOk bad w) {x f total} {old nex
   cases goal with
   | done => trivial
   | unload u => trivial
+  | raise => trivial
   | attach j w' q => exact h
   | online j =>
     obtain ⟨hs, rfl, rfl, _, ⟨done, R, A, _, hsh, _, hcl, _, hon⟩, _⟩ := hc

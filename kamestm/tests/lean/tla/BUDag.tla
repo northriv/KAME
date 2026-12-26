@@ -227,8 +227,10 @@ Release(t) ==
                          then |-> [p |-> p, c |-> l.c, w |-> w, keep |-> l.keep, new |-> l.new, ops |-> l.ops,
                                    path |-> l.path]])
              \* FIX: inserted online by this transaction, and not changed since: it has its packet already
-             ELSE /\ ~w.own /\ w.p = p /\ w.q = l.keep
-                  /\ Set(t, Edit(Cur(t)[3], X(t), l.old, l.new, l.ops))
+             ELSE IF ~w.own /\ w.p = p /\ w.q = l.keep
+             THEN Set(t, Edit(Cur(t)[3], X(t), l.old, l.new, l.ops))
+             \* changed since, or taken by another thread: a commit that changes nothing tells which, then the exception
+             ELSE Goto(t, "commit", [old |-> l.old, new |-> l.old, then |-> [raise |-> TRUE]])
           \/ Idle(t)
 
 Unload(t) ==
@@ -274,6 +276,7 @@ Attach(t) ==
 (* ---- commit ---- *)
 Finish(t, x, new, then) ==
     IF then = None THEN Put(x, Own(new)) /\ Idle(t) /\ Done(t)
+    ELSE IF "raise" \in DOMAIN then THEN Put(x, Own(Renew(new, <<>>, nid))) /\ Idle(t) /\ UNCHANGED at
     ELSE IF "job" \in DOMAIN then
     THEN LET q == Renew(new, <<>>, nid)
              next == [then EXCEPT !.job.old = q]
