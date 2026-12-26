@@ -237,7 +237,7 @@ Left out:
 
 ## 4. Defects found on the way
 
-All of them are fixed.  `transaction_insert_release_test` reproduces each on the version before its fix.
+All of them are fixed.  `transaction_insert_release_test` reproduces each but W on the version before its fix.
 
 | | When | What happened | Fixed in |
 |---|---|---|---|
@@ -283,6 +283,12 @@ Before the fix, 6 of 576 runs under ThreadSanitizer, with 3 to 6 threads on 12 t
 links, stood still for more than 20 seconds; after it, none of 1152.  Without ThreadSanitizer, some operations took 2
 to 4 seconds before, and none more than 0.05 seconds after.  With one parent for each node, W was not seen, even with a
 clock that made such starts common.
+
+And one is in the check for cycles, which the models leave out too.  It was found by reading.  One thread is enough:
+
+| | When | What happened | Fixed in |
+|---|---|---|---|
+| X | A transaction from `R` inserts `A` into `M`, and then `V` into `A`, where `M` is a child of both `R` and `V`, and `V` has the packet of `M` | `insert()` throws only in the next attempt, as this one cannot commit.  A third `insert()` in the same attempt can overflow the stack | 3309af66b |
 
 What is left: under ThreadSanitizer, an operation on such trees still takes seconds now and then, 5.5 seconds at
 most so far.  All of them ended.
