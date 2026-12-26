@@ -1754,7 +1754,10 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
     // with_negotiate=true: no outer scope covers this linkage.  Waiting here is
     // safe: the commitment above has written the packet of before the release, so
     // \a var is still found there by whoever we wait for.
-    ScopedNegotiateLinkage<XN> scope(var->m_link, tr, -1,
+    // retry=0: waits only for a peer's privilege.  With -1 each attempt negotiated
+    // on this linkage and on the root's in turn, and livelock_probe_tx_tick(), which
+    // remembers one linkage, hardly ever let this transaction claim privilege.
+    ScopedNegotiateLinkage<XN> scope(var->m_link, tr, 0,
         std::move(nullsubwrapper),
         ScopedNegotiateLinkage<XN>::TagMode::OnExit,
         2.0f, /*with_negotiate=*/true);
