@@ -1,3 +1,23 @@
+* Sat Dec 26 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
+- kamepoolalloc v1.4.2: the change below, and KAMEPOOLALLOC_DLOPEN_SAFE_TLS
+  (Dec 9, opt-in dynamic TLS for a pool compiled into a dlopen()ed module).
+- atomic_smart_ptr: three defects fixed.  The pool allocator is not affected:
+  its chunks cannot have weak references, and it makes no local_shared_ptr
+  from a scoped_atomic_view.
+  * local_shared_ptr::reset() of the last strong reference read the count (1),
+    then stored 0 and destroyed the object.  A local_weak_ptr::lock() of
+    another thread in between was lost, and gave a reference to an object that
+    was gone.  Any CPU; since local_weak_ptr was added (May 22).  The STM met
+    it where a parent node is destroyed during a Snapshot of its former child.
+  * A lock() that gives null did not make visible what had been done before the
+    last reference was let go.  Weakly ordered CPUs only (seen on Apple M5).
+  * A scoped_atomic_view converted to a local_shared_ptr could miss a reference
+    that another thread had just counted, and destroy the object while others
+    held it.  Weakly ordered CPUs only (seen on Apple M5), types without weak
+    references.
+  New cases in atomic_shared_ptr_test for all three; they failed before in
+  34 of 35 runs together.
+
 * Thu Dec 03 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - kamepoolalloc v1.4.1: the change below, and atomic_smart_ptr's self-move
   (Nov 19).  v1.4.0 was tagged on Nov 17, before either.
