@@ -68,14 +68,18 @@ static void claim(Tr &tr) {
     tr.tag_as_contender(s_root->m_link);
     s_root->m_link->m_transaction_started_time = NC::with_kind(
         tr.m_started_time, Transactional::detail::StampKind::Reserved);
+#if !KAME_PER_LINKAGE_PRIVILEGE
+    NC::s_privileged_tidstamp = tr.m_started_time;
+#endif
     tr.m_registered_privileged = true;
 #if (KAME_STM_MIN_RUNNERS != 0) || (KAME_STM_MAX_RUNNERS != 0)
     ++Transactional::s_num_privileged_threads;
 #endif
 }
-static bool cleared() {return !tag() && !num_privileged();}
+static bool cleared() {return !tag() && !num_privileged() && !NC::s_privileged_tidstamp;}
 static void start_anew() {
     s_root->m_link->m_transaction_started_time = 0;
+    NC::s_privileged_tidstamp = 0;
 #if (KAME_STM_MIN_RUNNERS != 0) || (KAME_STM_MAX_RUNNERS != 0)
     Transactional::s_num_privileged_threads = 0;
 #endif

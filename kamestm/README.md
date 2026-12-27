@@ -185,7 +185,8 @@ TLC checks this for livelock in the Layer-2 `BundleUnbundle_*_LLfree` specs,
 exhaustively for the thread counts and tree shapes listed in
 [tests/VERIFICATION.md](tests/VERIFICATION.md) §3; the tag of a linkage is the
 `priorityTag` of a node there.  (`KAME_PER_LINKAGE_PRIVILEGE=0` keeps the
-privilege in one global slot, `s_privileged_tidstamp`, instead.)
+privilege in one global slot, `s_privileged_tidstamp`, instead, and has no
+`KAME_STM_CLAIM_ALL_RETRIES`.)
 
 ## Comparison with other STM designs
 
@@ -608,6 +609,7 @@ deterministically through the public API:
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
 | `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
+| `transaction_global_privilege_test` | white-box: with `KAME_PER_LINKAGE_PRIVILEGE=0`, a transaction that has the one privilege slot keeps it until it gives it back: after its commit, or before it waits for an older one |
 | `transaction_move_test` | white-box: the tags and the privilege of a transaction are cleared once, by the object that has them, also after a move (Python's `Transaction(node)` is moved) or a copy |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base; and throws `NodeNotFoundError`, which can be caught, if the node has left the supernode |
 | `transaction_priority_mixed_test` | the deployment's role mix — HIGHEST acquisition, a budgeted NORMAL downstream, a main-thread UI doing snapshots + structural churn, SCRIPTING — under a stall watchdog (any thread stuck > 5 s = livelock = FAIL). `KAME_MIX_*` add an OS-scheduling arm (`SCHED_FIFO`, pinning from the affinity mask, SCHED_IDLE starvation; Linux, and `SKIPPED` when unprivileged), the cross-subtree `XSecondaryDriver` role, and the record-commit latency distribution with an optional deadline assertion |

@@ -167,13 +167,14 @@ if(NOT KAMESTM_HAVE_LOCKFREE_64)
     # can be preempted by a NORMAL one.  That is the documented trade for
     # running without DCAS -- data integrity is unaffected (the PacketWrapper
     # CAS below does not consult the stamp), only the negotiation heuristics
-    # are.  These four assert the privilege machinery end-to-end, so they are
+    # are.  These assert the privilege machinery end-to-end, so they are
     # testing a mechanism this target does not have.
     set(kamestm_tests_need_prio
         transaction_starvation_test
         transaction_priv_strip_test
         transaction_highest_older_wins_test
         transaction_priv_expiry_test
+        transaction_global_privilege_test
         transaction_claim_all_test)
     # These carry 64-bit atomics of their OWN (latency sums, per-thread
     # progress counters) and so do not even link here.  Left as-is on purpose:
@@ -215,6 +216,7 @@ set(kamestm_test_names
     transaction_reanchor_test
     transaction_move_test
     transaction_same_start_test
+    transaction_global_privilege_test
     transaction_once_test
     transaction_priv_pin_test
     transaction_priority_mixed_test
@@ -409,6 +411,14 @@ target_compile_options(transaction_move_test PRIVATE -fno-access-control)
 # the public API cannot make two threads start in one microsecond at will.
 add_test(NAME transaction_same_start_test COMMAND transaction_same_start_test)
 target_compile_options(transaction_same_start_test PRIVATE -fno-access-control)
+
+# With one privilege slot for all the nodes (not the default), whoever took it
+# gives it back.  White-box: privilege cannot be had at will.
+if(TARGET transaction_global_privilege_test)
+    add_test(NAME transaction_global_privilege_test COMMAND transaction_global_privilege_test)
+    target_compile_options(transaction_global_privilege_test PRIVATE -fno-access-control)
+    target_compile_definitions(transaction_global_privilege_test PRIVATE KAME_PER_LINKAGE_PRIVILEGE=0)
+endif()
 
 # An update reaches the tree once, and only by a commit: a Transaction made
 # from a Snapshot copies before it writes, and a listener out of memory does

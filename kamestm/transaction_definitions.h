@@ -390,7 +390,7 @@
 // probe claims far earlier as a rule, but only on the Linkages where a
 // disturbance has been noticed, and not in every pattern.  Only the stamp is
 // as with HIGHEST: this one yields to HIGHEST, and to an older privilege, as
-// before.  Never if larger than 65535.
+// before.  Never if larger than 65535, or with KAME_PER_LINKAGE_PRIVILEGE=0.
 #ifndef KAME_STM_CLAIM_ALL_RETRIES
 #define KAME_STM_CLAIM_ALL_RETRIES 64
 #endif

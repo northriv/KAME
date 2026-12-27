@@ -2101,8 +2101,8 @@ public:
     //! Whether this transaction stamps every Linkage before it looks at it.
     //! \sa KAME_STM_CLAIM_ALL_RETRIES.
     bool claims_all() const noexcept {
-#if KAME_STM_COMPACT_STATE
-        return false; // no privilege there.
+#if KAME_STM_COMPACT_STATE || !KAME_PER_LINKAGE_PRIVILEGE
+        return false; // no privilege on a Linkage there.
 #else
         return m_retries.count >= KAME_STM_CLAIM_ALL_RETRIES;
 #endif
@@ -2422,7 +2422,7 @@ protected:
     //! _negotiate_internal or by tag_as_contender() once claims_all(); the
     //! Reserved tags of a HIGHEST Tx alone do not set it.  Cleared by
     //! drop_tags_n_privilege(), and by _negotiate_internal when no Reserved
-    //! stamp of ours is left or before it sleeps.
+    //! stamp of ours is left (or the slot is not ours any more) or before it sleeps.
     //! It is counted (add_priv_count_slot()), so the Tx that has set it gives
     //! it back, once.  An inner Tx on the same thread has a flag of its own,
     //! and its destructor does not give back the outer's privilege.

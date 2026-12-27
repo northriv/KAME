@@ -1554,7 +1554,17 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         // stays stale-true and the claim gate below blocks all
         // re-claim attempts.  Detect "no Reserved still mine" here
         // and clear the flag so the claim path can re-fire.
-        if (snap.m_registered_privileged && _ll_priv_held == 0) {
+        // In global mode the privilege is the global slot, and the stamps
+        // on the Linkages say nothing about it.
+#if KAME_PER_LINKAGE_PRIVILEGE
+        const bool _ll_priv_lost = (_ll_priv_held == 0);
+#else
+        (void)_ll_priv_held;
+        const bool _ll_priv_lost =
+            (NegotiationCounter::s_privileged_tidstamp.load(
+                std::memory_order_relaxed) != snap.m_started_time);
+#endif
+        if (snap.m_registered_privileged && _ll_priv_lost) {
             snap.m_registered_privileged = false;
             NegotiationCounter::release_priv_count_slot();
         }
@@ -2376,6 +2386,9 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
                         std::memory_order_relaxed);
                 }
             }
+#if !KAME_PER_LINKAGE_PRIVILEGE
+            NC::release_privileged_tidstamp(snap.m_started_time);
+#endif
             snap.m_registered_privileged = false;
             NC::release_priv_count_slot();
         }
