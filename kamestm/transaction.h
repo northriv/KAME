@@ -334,7 +334,7 @@ private:
         //     of yielding to a Reserved tag (no correctness impact,
         //     only a backoff-shape difference).
         // µs field: 24 bits = 16.7 s range, wrap-safe diff < 8.3 s
-        // (≫ EXPIRE_US = 50 ms).
+        // (≫ the age difference of two transactions that contend).
         // TID field: 8 bits — see "8-bit TID collision is non-fatal"
         // analysis at KAME_STM_COMPACT_STATE comment.
         using cnt_t = int32_t;
@@ -355,10 +355,10 @@ private:
         //! Packed stamp layout (low → high), 64-bit total:
         //!   [ us:44 | prio:2 | kind:2 | tid:16 ]
         //! STAMP_US_BITS = 44 gives ~0.56 yr of monotonic µs, wrap-safe
-        //! over any KAME operation: every diff taken is bounded by
-        //! KAME_STM_LOWPRIO_STARVE_MS = 10 s, and the next longest is
-        //! EXPIRE_US = 50 ms, against a half-field of 101 days.  (46 → 45
-        //! made room for `lowprio`; 45 → 44 widened that into `prio`.)
+        //! over any KAME operation: the longest limit that a diff is compared
+        //! with is KAME_STM_LOWPRIO_STARVE_MS = 10 s, the next longest
+        //! KAME_STM_PRIV_MAX_HOLD_US = 50 ms, against a half-field of 101 days.
+        //! (46 → 45 made room for `lowprio`; 45 → 44 widened that into `prio`.)
         //!
         //! PRIO (bits 44-45) is the Tx's priority CLASS, folded in once at
         //! construction from `getCurrentPriorityMode()` and propagated
@@ -383,9 +383,9 @@ private:
         //! `fair_mode_blocks_me` — NORMAL and HIGHEST privilege never
         //! expires) and the starvation escape in `throw_if_starved_`.
         //! HIGHEST gates Rule 0 (a HIGHEST tagger strips a stuck foreign
-        //! non-HIGHEST Reserved stamp), Rule 0c (nobody below HIGHEST
-        //! overwrites a HIGHEST tag) and Rule 0d.  Those three used to read
-        //! a per-Linkage side word instead; carrying the class in the stamp
+        //! non-HIGHEST Reserved stamp) and Rule 0c (nobody below HIGHEST
+        //! overwrites a HIGHEST tag).  They used to read a per-Linkage side
+        //! word instead; carrying the class in the stamp
         //! removed it, along with its acquire load and the window in which
         //! it could disagree with the tag it described.
         //!
@@ -430,8 +430,8 @@ private:
         }
 
         //! Monotonic µs counter. Uses steady_clock (not wall-clock
-        //! gettimeofday) so the µs since program start fit comfortably
-        //! in STAMP_US_BITS (~9 years headroom).
+        //! gettimeofday), so the µs since boot normally fit in the 44-bit
+        //! STAMP_US_BITS (~0.56 yr); beyond that the differences still hold.
         static cnt_t now_us() noexcept {
             return std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -535,12 +535,12 @@ private:
 #endif
         }
         //! True iff `x` is a stamp whose kind field is `Reserved` (=3),
-        //! repurposed as the per-Linkage privilege flag — set by a Tx
-        //! that has acquired global fair-mode privilege on every
-        //! Linkage it has tagged.  Peers seeing a Privileged stamp on
-        //! a Linkage they want to commit to should yield (CV-sleep)
-        //! instead of fighting for the CAS, even when the global
-        //! `s_privileged_tidstamp` slot has cycled away.
+        //! the per-Linkage privilege flag: its Tx has privilege on the
+        //! Linkage that carries it.  Placed on the tags a Tx already has when
+        //! the livelock probe says so, and with every new tag from then on;
+        //! by HIGHEST and by a Tx that claims_all(), with every tag.
+        //! Peers that see one on a Linkage they want to commit to yield
+        //! instead of fighting for the CAS.  \sa fair_mode_blocks_me().
         static inline bool is_priv_stamp(cnt_t x) noexcept {
 #if KAME_STM_COMPACT_STATE
             (void)x;
@@ -552,8 +552,7 @@ private:
         //! Modular µs difference: returns (now - past) mod 2^STAMP_US_BITS,
         //! interpreted as elapsed µs.  Inputs may be raw `now_us()` (64-bit)
         //! or already-masked stamps; correct as long as the true elapsed
-        //! time is < 2^(STAMP_US_BITS-1) µs (101 days at 44 bits).  All KAME
-        //! diffs are <= EXPIRE_US = 50 ms.
+        //! time is < 2^(STAMP_US_BITS-1) µs (101 days at 44 bits).
         static inline cnt_t diff_us(cnt_t now, cnt_t past) noexcept {
             return (cnt_t)((uint64_t)(now - past) & (uint64_t)STAMP_US_MASK);
         }
@@ -607,21 +606,20 @@ private:
 #endif
         }
         //! `now_us()` with the current thread's ProcessCounter::id
-        //! packed into the upper 16 bits, plus the lowprio bit
-        //! auto-set when this thread is at a LOW priority.  Used at
-        //! Transaction / Snapshot construction to stamp
-        //! m_started_time; downstream consumers (CAS-claim of
-        //! `s_privileged_tidstamp`, per-Linkage Reserved tags, sleep
-        //! stamps) inherit the lowprio bit transparently through
-        //! `with_kind` / `strip_kind` (which only touch the kind
-        //! bits).
+        //! packed into the upper 16 bits, plus the PRIO field for its
+        //! present priority.  Used at Transaction / Snapshot
+        //! construction to stamp m_started_time; downstream consumers
+        //! (per-Linkage tags, sleep stamps, CAS-claim of
+        //! `s_privileged_tidstamp`) inherit the PRIO field
+        //! transparently through `with_kind` / `strip_kind` (which only
+        //! touch the kind bits).
         static inline cnt_t now_us_tagged() noexcept {
             return pack_stamp(now_us(), my_tid_lo())
                  | prio_mask_for_current_priority();
         }
         //! Kind-tagged variant: stamps op_kind into the 2-bit kind slot.
         //! Used by bundle/unbundle entry to advertise the in-flight op.
-        //! Lowprio bit handled identically to the no-kind variant.
+        //! The PRIO field is as in the no-kind variant.
         static inline cnt_t now_us_tagged(StampKind kind) noexcept {
             return pack_stamp(now_us(), my_tid_lo(), (uint8_t)kind)
                  | prio_mask_for_current_priority();
@@ -652,7 +650,7 @@ private:
         }
 
         //! Whether the stamp represents an active (currently-tagged) Tx
-        //! on its slot.  Release zero-stores the slot
+        //! on its slot.  Release clears the slot to 0
         //! (drop_tags_n_privilege), so a non-zero word always means
         //! "some Tx is currently tagged here".
         static inline bool is_active_stamp(cnt_t stamp) noexcept {
@@ -661,14 +659,16 @@ private:
 
         //=====================================================================
         // Fair-mode escape API. State + accessors are owned by
-        // NegotiationCounter; bodies live out-of-class in transaction_impl.h
+        // NegotiationCounter; bodies live out-of-class in transaction_neg_impl.h
         // (template member definitions). The per-thread livelock-probe
         // window state lives on the non-template `LivelockProbe` class
         // (see above) because Apple clang / arm64 has a wrapper-emission
         // bug for template static `thread_local`.
         //=====================================================================
         //! Globally registered "privileged TID+stamp" for the fair-mode
-        //! escape. Set by `try_register_privileged_tidstamp`, cleared by
+        //! escape with KAME_PER_LINKAGE_PRIVILEGE=0; always 0 by default,
+        //! where the Reserved stamp on a Linkage takes its place.
+        //! Set by `try_register_privileged_tidstamp`, cleared by
         //! `release_privileged_tidstamp`. C++17 inline static so it has
         //! exactly one instance per `Node<XN>` instantiation (KAME only
         //! instantiates `Node<XNode>`, so effectively one global).
@@ -678,7 +678,7 @@ private:
         static int64_t min_privilege_age_us(Priority pr) noexcept;
         //! True iff `stamp` is a LOW-priority priv stamp (lowprio bit
         //! set; LOWEST / UI_DEFERRABLE / SCRIPTING) older than
-        //! `min_privilege_age_us(SCRIPTING) + PRIV_MAX_HOLD_US`.
+        //! `min_privilege_age_us(SCRIPTING) + KAME_STM_PRIV_MAX_HOLD_US`.
         //! NORMAL / HIGHEST stamps never carry the lowprio bit and
         //! are never reported expired — measurement / driver-critical
         //! Tx keep their privilege uninterrupted regardless of duration.
@@ -724,9 +724,7 @@ private:
         //! Distinct from `Snapshot::m_registered_privileged` which
         //! can be stale after preemption — a peer's older Tx may
         //! have overwritten our Reserved stamp via
-        //! `tag_as_contender` (the "younger-overwrites" check
-        //! reverses when our stamp becomes the younger one after
-        //! a sleep / re-tag), making the snapshot flag inaccurate.
+        //! `tag_as_contender`, and nobody tells us.
         //! Strong-mode acquire decisions must read the slot itself.
         static bool    i_am_privileged_now(
                            cnt_t my_tidstamp,
@@ -777,11 +775,11 @@ private:
             //! flag (no reset race).  See xwaitcell.h and
             //! negotiate_sleep for the gen()/wait()/wake_one() protocol.
             XWaitCell cell;
-            //! Kind (0=NONE/Reserved, 1=BUNDLE, 2=UNBUNDLE, 3=Reserved)
+            //! Kind (0=NONE, 1=BUNDLE, 2=UNBUNDLE, 3=Reserved)
             //! the sleeping thread is going to commit.  Published right
             //! before sleeping; read (lock-free, best-effort) by
-            //! `notify_n_contenders` to bias wake-up toward the same
-            //! kind as the linkage's most recent commit.
+            //! `notify_n_contenders` to bias wake-up toward the kind
+            //! that the notifier is about to commit.
             std::atomic<uint8_t> op_kind{0};
             //! Tenant verification stamp = sleeper's started_time
             //! (tid+kind+us packed).  Published right before
@@ -837,7 +835,7 @@ private:
         //! Sum of per-thread "in Tx" counters. See
         //! detail::num_threads_running for the design rationale. Hot
         //! path increments via AcquireOneCount; this read is only used
-        //! inside `negotiate_internal`.
+        //! inside `_negotiate_internal`.
         static unsigned int numThreadsRunning(
             unsigned int ceiling = ~0u) noexcept {
             return detail::num_threads_running(ceiling);
@@ -856,7 +854,7 @@ private:
         //! ARM it adds a STLR-style barrier.  The release matters
         //! across NUMA nodes: under `relaxed` on multi-socket NUMA x86_64 the v value
         //! could appear stale for tens of µs across sockets, and the
-        //! adaptive heuristics in `negotiate_internal` would misjudge
+        //! adaptive heuristics in `_negotiate_internal` would misjudge
         //! the running count and over-fire wake/sleep transitions.
         //! With release/acquire pairing the staleness window collapses
         //! to the hardware cache coherency RTT (sub-µs).
@@ -890,7 +888,7 @@ private:
             bool m_armed = true;
         };
         //! RAII yield of the running slot for the duration of a sleep
-        //! inside negotiate_internal. Pairs with the TLS nest counters
+        //! inside _negotiate_internal. Pairs with the TLS nest counters
         //! so nested sleep scopes don't double-decrement.
         //!
         //! Same `memory_order_release` rationale as `AcquireOneCount`.
@@ -1016,7 +1014,7 @@ private:
         //! `Transaction<XN>::finalizeCommitment()` by the iterate_commit
         //! winner. Counts **successful Transactions** rooted at this
         //! linkage (not individual CAS ops inside a single tx).
-        //! The livelock probe in negotiate_internal and
+        //! The livelock probe in _negotiate_internal and
         //! numTransactionsCommitted() read it while a winner bumps it,
         //! so every access is a relaxed atomic: the same load and store
         //! instructions as before, minus the data race. The bump is a
@@ -1041,15 +1039,17 @@ private:
         //!   bits  0..15 :  tid       — last committer TID (lower 16 bits of
         //!                              ProcessCounter::id()).
         //!   bits 16..31 :  lease_us  — adaptive lease window in µs,
-        //!                              clamped to [KAME_LEASE_NS_MIN/1000,
-        //!                              KAME_LEASE_NS_MAX/1000] (default
-        //!                              1..500 µs, fits in 16 bits).
-        //!   bits 32..63 :  start_us  — install time (µs since counter
-        //!                              epoch). 32 bits wraps at ~71 min;
+        //!                              clamped to [KAME_LEASE_US_MIN,
+        //!                              KAME_LEASE_US_MAX] (default
+        //!                              1..10 µs).
+        //!   bits 32..63 :  start_us  — start time of the transaction with
+        //!                              which this TID became the committer
+        //!                              (µs since counter epoch); its next
+        //!                              commits do not renew it.
+        //!                              32 bits wraps at ~71 min;
         //!                              age diffs use unsigned modular
         //!                              subtraction so wrap is transparent
-        //!                              for windows < 35 min (our lease is
-        //!                              ≤ 500 µs).
+        //!                              for windows < 35 min.
         //!
         //! Packing keeps the three fields on one cache line and makes the
         //! negotiate() fast path a single atomic load + shifts instead of
@@ -1066,72 +1066,27 @@ private:
         atomic<uint64_t> m_priority_state;
 #endif
 
-        //! Per-Linkage thrash detector — tracks contention "flips"
-        //! (kind changes by different threads on this Linkage) plus
-        //! their inter-flip period for spin-budget computation.
+        //! Log of the operations that have lately succeeded on this Linkage,
+        //! for the spin gate (`_neg_spin_block`): how often BUNDLE and UNBUNDLE
+        //! alternate here.  Written by record_successful_op() where an operation
+        //! has been published, not where the Linkage is tagged.  The last writer
+        //! wins, which is good enough for a hint.
         //!
-        //! Layout (LSB → MSB, packed uint64_t):
-        //!   bits  0..1 : last_kind            (StampKind of last tagger)
-        //!   bits  2..7 : last_writer_tid_lo6  (ProcessCounter::id low 6 bits)
-        //!   bits  8..15: ops_since_flip       (saturating 0..255)
-        //!   bits 16..37: last_flip_us         (22 bit, mod 4.2 s)
-        //!   bits 38..49: flip_period_us_ema   (12 bit, max ~4 ms;
-        //!                                       3-sample EMA of inter-
-        //!                                       contention-flip interval)
-        //!   bits 50..63: reserved
+        //! Time is divided into windows of KAME_KIND_WINDOW_US.  The current and
+        //! the previous window are kept, and rotated when the clock enters a new
+        //! one, so older events drop out by themselves.  An operation of the same
+        //! kind as the one before it is not counted, so a count is the number of
+        //! alternations ("flips"); a Linkage with BUNDLE only, or UNBUNDLE only,
+        //! stays at 1.  The reader takes 2 * window / (sum of both counts) as the
+        //! period of the alternation.
         //!
-        //! Updated by `Snapshot::tag_as_contender` after a successful
-        //! stamp store.  "Flip" = (last_kind != my_kind) AND
-        //! (last_writer_tid_lo6 != my_tid_lo6) — same-thread B/U inside
-        //! one Tx doesn't count.  On flip: ops_since_flip → 0,
-        //! last_flip_us → now, flip_period_us_ema updated with
-        //! (now - prev_last_flip_us) clamped to [0, 4095] µs.
+        //! The epoch of the previous window is that of the current one minus 1,
+        //! and is not stored.  With delta = (epoch now − cur_epoch) & 0xFF:
+        //!   delta == 0: both counts are live.
+        //!   delta == 1: cur_count is the previous window's; prev_count is stale.
+        //!   delta >= 2: both are stale.
         //!
-        //! Read by negotiate_internal at gate-decision time (PR3):
-        //! `ops_since_flip < N_competing` = thrash regime; if so AND
-        //! `last_kind != my_kind` AND `age_us < flip_period_us_ema`
-        //! → spin-for-same-kind for (flip_period_us_ema - age_us),
-        //! else mandatory sleep.
-        //!
-        //! Sits in the same cacheline as m_priority_state and
-        //! m_transaction_started_time — writes coalesce with the
-        //! existing tag-as-contender store, reads coalesce with the
-        //! priority load on the fast path.  Relaxed atomic; CAS-free
-        //! (last-writer wins, advisory).
-        //! Recent-Successful-Ops log on this Linkage — windowed
-        //! per-kind count scheme.  Time is bucketed into absolute-time
-        //! windows of width KAME_KIND_WINDOW_US; two adjacent windows
-        //! (cur + prev) are kept and rotated when the wall-clock
-        //! crosses into a new window.  Each U/others event increments
-        //! its kind's 12-bit count in the cur window (saturating at
-        //! 4095).  Events older than 2 windows are dropped by
-        //! rotation — natural decay, no explicit clear.
-        //!
-        //! Layout (64 bits):
-        //!   bits  0-11   cur_count_U   (12 bits)
-        //!   bits 11-23  cur_count_O   (12 bits)
-        //!   bits 24-31  cur_epoch     (8 bits)  — (now_us/W) & 0xFF
-        //!   bits 32-43  prev_count_U  (12 bits)
-        //!   bits 44-55  prev_count_O  (12 bits)
-        //!   bits 56-57  latest_kind   (2 bits)
-        //!   bits 58-63  period_us/4   (6 bits)  — EMA, range 0..252 µs
-        //!
-        //! prev's epoch is implicitly (cur_epoch − 1) by rotation
-        //! invariant — never stored explicitly.  Reader computes
-        //! `delta = (now_epoch − cur_epoch) & 0xFF`:
-        //!   delta == 0: cur is the live window, prev is one back.
-        //!   delta == 1: cur is one back; prev is two back (= stale).
-        //!   delta >= 2: both stale.
-        //!
-        //! Same-kind consecutive events are filtered out (OOOO and
-        //! UUUU compressed to one), so (count_O + count_U) equals
-        //! the actual flip count.  Reader can derive the inter-flip
-        //! period at read time as `(2 * WINDOW_US) / total_count`
-        //! (factor 2 = cur + prev windows).  Linkages with no
-        //! alternation (only BUNDLE OR only UNBUNDLE on their own
-        //! m_link) stay at count=1 — the correct anti-thrash
-        //! semantic, since they have no "B/U periodicity" to
-        //! coalesce on.
+        //! The layout is given with the RSO_* constants below.
         // Only consumed when KAME_ENABLE_SPIN_BAND_GATE; force-disabled
         // under compact mode (the 64-bit packed layout doesn't fit).
         // Storage shrinks to uint32_t there to avoid pulling in a DCAS.
@@ -1266,7 +1221,7 @@ private:
                 | ((uint64_t)my_kind << RSO_LATEST_KIND_SHIFT)
                 | (new_timestamp << RSO_LATEST_TIMESTAMP_SHIFT);
             // Release matches the acquire-loads at gate-return decision
-            // (negotiate_internal) and band-gate spin (transaction_neg_impl.h).
+            // (_negotiate_internal) and band-gate spin (transaction_neg_impl.h).
             // Without release, the reader's acquire has no synchronizes-with
             // edge — the kind tag and timestamp in the packed word may
             // arrive out of order from the writer's other publishes
@@ -1473,7 +1428,7 @@ private:
         Recurser &&recurse);
 
     //! Recursively walks up the bundledBy chain to locate a child's sub-packet.
-    //! Used by snapshot() (FOR_BUNDLE path).
+    //! Used by snapshot().
     //! root_lifetime receives the root-level ScopedNeg (via move) to keep
     //! the Packet tree alive after walkUpChain returns — foundpacket points into it.
     static inline SnapshotStatus walkUpChain(
@@ -1792,16 +1747,6 @@ public:
     }
     bool operator==(const Snapshot &other) const noexcept { return m_serial == other.m_serial; }
 
-    //! Register \a link as a contender for this snapshot's started_time.
-    //! Overwrites the linkage's m_transaction_started_time with ours iff
-    //! the linkage is currently untagged, or tagged by a younger thread
-    //! ("oldest-wins"). Also pushes the linkage onto m_tagged_linkages so
-    //! subsequent passes can walk a single list for cleanup.
-    //!
-    //! Semantics match the inline block that pre-RAII code had inside
-    //! Transaction::operator++; this is just the extraction into a
-    //! Snapshot-level helper so snapshot()/bundle() can adopt it too in
-    //! later refactor passes.
     //! True iff this thread is at Priority::HIGHEST right now: one TLS read.
     //! Used for the TAGGER's own class -- Rule 0 ("am I entitled to strip?")
     //! and Rule 0c ("am I the one who must not overwrite?").  The class of
@@ -1811,6 +1756,12 @@ public:
     static bool highest_mask_current_() noexcept {
         return getCurrentPriorityMode() == Priority::HIGHEST;
     }
+    //! Registers this snapshot as a contender for \a link: writes our stamp
+    //! (m_started_time) to the linkage's m_transaction_started_time iff the
+    //! slot is empty or tagged by a younger one ("oldest-wins"; the rules
+    //! below give the exceptions).  Also pushes the linkage onto
+    //! m_tagged_linkages, the list that drop_tags_n_privilege() walks.
+    //!
     //! \return whether OUR stamp owns \a link's slot when this returns —
     //! the same predicate `NegotiationCounter::i_am_privileged_now` computes,
     //! but from the load and the CAS this function already performs,
@@ -1826,15 +1777,13 @@ public:
     //! earlier touch of this Linkage in the same Snapshot) — the dedup path
     //! below.  Reporting "did I store?" would call that second case a loss.
     bool tag_as_contender(const local_shared_ptr<typename Node<XN>::Linkage> &link) noexcept {
-        // Atomically claim the linkage's priority slot iff the slot is empty OR the current tagger is
-        // YOUNGER than us (compare on stamp_us only — the tid packed in
-        // the upper 16 bits would otherwise dominate). Without the CAS,
-        // a non-atomic load-compare-store can let a younger Tx overwrite
-        // an older Tx's stamp (last-writer-wins races), which then leads
-        // the younger Tx's livelock probe to incorrectly see
-        // tags_owned == tags_total and claim the privileged slot
-        // ("exception" case observed in N=128 0-commits stalls; see
-        // [ll-debug] dump in ChangeLog / paper §X.).
+        // Atomically claim the linkage's priority slot iff it is empty OR its
+        // stamp is YOUNGER than ours (signed_diff_us_packed(): by the µs
+        // field, and by the tid only within the same µs).  Without the CAS,
+        // a load-compare-store could let a younger Tx overwrite an older
+        // Tx's stamp, and the younger Tx's livelock probe would then wrongly
+        // see tags_owned == tags_total and claim privilege (seen as stalls
+        // without any commit at N=128).
         using NC = typename Node<XN>::NegotiationCounter;
         auto &slot = link->m_transaction_started_time;
         // One CAS: if the slot has changed since it was read, somebody else has
@@ -1862,12 +1811,10 @@ public:
         //
         // Claiming on the tag makes the shield the tag's own lifetime (the
         // transaction, cleared by drop_tags_n_privilege from ~Transaction),
-        // costs nothing extra (the kind bits are written either way), and
-        // makes the design statement checkable: a HIGHEST Tx must not lose a
-        // Linkage more than twice -- interference by an OLDER HIGHEST
-        // excepted -- so its failures are bounded by 2L.  `_on_cas_fail`
-        // already asserts exactly that for a privilege holder; this is what
-        // puts HIGHEST under it.
+        // and costs nothing extra (the kind bits are written either way).
+        // It also puts HIGHEST under the assertion of `_on_cas_fail`, that a
+        // privilege holder does not fail twice within one scope.  It does not
+        // bound the rebuilds of a bundle: see the block after Node::snapshot().
         //
         // Exposure, unchanged in kind and larger in frequency: a HIGHEST
         // stamp never carries the lowprio bit, so it never expires, and a
@@ -1895,8 +1842,13 @@ public:
         //                                  (cur.age < KAME_STM_PREEMPT_WINDOW_US),
         //                                  preempt outside.
         //   3. older same-class:           preempt (TLA+ older-wins).
-        //   4. younger:                    yield (older wins by default).
+        //   4. younger:                    yield (older wins by default),
+        //                                  except that a priv one preempts an
+        //                                  older non-priv tag within the window
+        //                                  from its own start.
         //      Of two that started in the same µs, the smaller tid is the older.
+        //
+        // Rules 0 and 0c (priority) and claims_all(), below, come first.
         //
         // The window is measured from cur's m_started_time stamp.  Each
         // Linkage slot carries the priv holder's started_time, so any
@@ -1919,7 +1871,7 @@ public:
             // non-HIGHEST Reserved stamp it has been stuck behind for
             // KAME_STM_PREEMPT_WINDOW_US.  A privileged NORMAL is the one
             // contender with no yielding mechanism against HIGHEST — HIGHEST
-            // never consults fair_mode (round-loop breakout), the holder never
+            // does not wait for a lower class's privilege, the holder never
             // sleeps (that is what privilege means) and its privilege only
             // ends with its commit — so in the no-winner pathology (mutual
             // bundle/unbundle invalidation, the hard-link CAS-never-succeeds
@@ -1942,8 +1894,7 @@ public:
             // The strip demotes the holder to an ordinary contender (its
             // preempt-recovery clears m_registered_privileged; it may
             // re-claim).  It must never hit a fellow HIGHEST — that would
-            // undo the probe-gated escalation inside the RT tier and invite
-            // strip wars — which the stamp's own PRIO field decides:
+            // invite strip wars — which the stamp's own PRIO field decides:
             // `cur` is HIGHEST ⇒ fall through ⇒ do not strip.
             bool _strip_foreign_priv = false;
             if(_cur_is_priv
@@ -1967,8 +1918,8 @@ public:
             // forward progress never depended on tags (it never parks) —
             // its tags exist to feed its livelock probe, and that is what
             // overwrites were breaking: a tag lost to an older peer leaves
-            // tags_owned < tags_total (a yielded tag never enters the list,
-            // an overwritten one does), and that condition blocked 8.5 of
+            // tags_owned < tags_total (a Linkage stays in the list whoever
+            // owns its slot), and that condition blocked 8.5 of
             // 11.8 probe ticks per slow commit — the reason the rebuild
             // count had NO reachable bound.  HIGHEST is also structurally
             // the YOUNGEST contender (stamps are fixed per Tx and it
@@ -2082,7 +2033,7 @@ public:
             // ====== PREEMPT-RESERVED DIAGNOSTIC (opt-in) ======
             // If we are about to overwrite a Reserved-kind slot (= we
             // are preempting someone's priv), log it once per ~50ms
-            // globally.  The owner's TID is in the low 16 bits of cur.
+            // globally.  The owner's TID is in the upper 16 bits of cur.
             if(NC::is_priv_stamp(cur)) {
                 static std::atomic<int64_t> s_next_preempt_print_us{0};
                 int64_t now_us_p = NC::now_us();
@@ -2161,17 +2112,14 @@ public:
         }
     }
 
-    //! Walks m_tagged_linkages and clears each linkage's tag only if it
-    //! still equals m_started_time ("mine-only" compare-and-clear). Idempotent
-    //! w.r.t. duplicate entries — repeated tags from the same snapshot across
-    //! retries land in the list multiple times; the second pass sees tag=0
-    //! and skips. Runs from ~Transaction(),
-    //! ~SingleTransaction() or else gets cleanup for
-    //! free.
+    //! Walks m_tagged_linkages, clears each linkage's tag if it is still
+    //! ours, and gives back the privilege.  Called at the commit
+    //! (finalizeCommitment()), by ~Transaction(), and when a stand-alone
+    //! Snapshot has been taken or its constructor throws.  A second call
+    //! does nothing, as the list is empty by then.
     //!
-    //! A stale tag (value != m_started_time, e.g. somebody younger
-    //! overwrote ours) is left alone — the other thread will clear it
-    //! from its own tranaction destructor.
+    //! A tag that is not ours any more (an older transaction, say, has
+    //! overwritten it) is left alone: its owner clears it.
     void drop_tags_n_privilege() noexcept {
         using NC = typename Node<XN>::NegotiationCounter;
 #if KAME_STM_NEG_DIAG
@@ -2180,8 +2128,8 @@ public:
         detail::note_tx_linkages((std::uint64_t)m_tagged_linkages.size());
 #endif
         // Identity = (us, tid) — kind bits ignored because tag_as_contender
-        // may have stamped the linkage with kind=BUNDLE/UNBUNDLE/COMMIT
-        // (driven by the thread-local ScopedOpKind) while my_started_time
+        // may have stamped the linkage with kind=BUNDLE/UNBUNDLE (driven by
+        // the thread-local ScopedOpKind) or Reserved, while m_started_time
         // still has kind=NONE.
         const auto my_id = NC::strip_kind(m_started_time);
         for(auto &sp : m_tagged_linkages) {
@@ -2219,7 +2167,7 @@ public:
         //
         // Per-Linkage mode (KAME_PER_LINKAGE_PRIVILEGE=1): the
         // Reserved-kind stamps were already cleared by the
-        // strip_kind-matching loop above (it zero-stores any slot
+        // strip_kind-matching loop above (it clears any slot
         // whose identity matches ours, regardless of kind bits).
         // No global slot was ever claimed, so the global release
         // CAS is skipped.
@@ -2465,15 +2413,16 @@ protected:
     //! from "Tx/bundle retries piling up while the linkage's CAS commits
     //! continue" — livelock at the Tx-or-bundle layer.
     uint32_t m_tx_retry_count = 0;
-    //! Per-Tx ownership flag for the global `s_privileged_tidstamp` slot.
-    //! Set true in negotiate_internal's probe path when THIS Transaction
-    //! successfully CAS-claimed the slot (i.e. won the 0→my_tid race).
-    //! Cleared by the registering Tx itself in finalizeCommitment
-    //! (success path) and Transaction::~Transaction() (abort path).
-    //! Required for nesting safety: an inner Tx on the same thread sees
-    //! s_privileged_tidstamp == my_tid + stamp and does not CAS again, so its
-    //! m_registered_privileged stays false and its dtor will not steal
-    //! the outer's privilege.
+    //! Whether THIS Tx has taken privilege: Reserved stamps on Linkages it
+    //! has tagged, or, with KAME_PER_LINKAGE_PRIVILEGE=0, the global
+    //! `s_privileged_tidstamp` slot.  Set where that happens, by the probe in
+    //! _negotiate_internal or by tag_as_contender() once claims_all(); the
+    //! Reserved tags of a HIGHEST Tx alone do not set it.  Cleared by
+    //! drop_tags_n_privilege(), and by _negotiate_internal when no Reserved
+    //! stamp of ours is left or before it sleeps.
+    //! It is counted (add_priv_count_slot()), so the Tx that has set it gives
+    //! it back, once.  An inner Tx on the same thread has a flag of its own,
+    //! and its destructor does not give back the outer's privilege.
     //!
     //! Not copied, moved or assigned with a Snapshot: \sa TagList.
     struct PrivilegeFlag {
@@ -2505,16 +2454,12 @@ protected:
     //! is being stuck behind ONE holder.
     typename Node<XN>::NegotiationCounter::cnt_t m_seen_priv_stamp = 0;
     int64_t m_seen_priv_first_us = 0;
-    //! Linkages whose m_transaction_started_time this attempt has tagged
-    //! (or intends to tag). Held as shared_ptr to keep the Linkage alive
-    //! until clear_tags() runs; otherwise dynamic-node release could leave
-    //! a dangling reference in the cleanup loop.
-    //!
-    //! Unused in the first Snapshot-base refactor — the field only
-    //! provides the storage scaffold so a later pass can migrate
-    //! eager-tag / eager-clear logic out of tr++/Negotiator RAII without
-    //! further restructuring. Inline-first-16 (fast_vector) keeps
-    //! low-contention workloads zero-alloc.
+    //! Linkages whose m_transaction_started_time this Tx has tagged, or
+    //! found tagged by an older one.  Held as shared_ptr to keep the Linkage
+    //! alive until drop_tags_n_privilege() runs; otherwise dynamic-node
+    //! release could leave a dangling reference in the cleanup loop.
+    //! Inline-first-16 (fast_vector) keeps low-contention workloads
+    //! zero-alloc.
     //!
     //! The tags, and the privilege (m_registered_privileged), have to be cleared
     //! once, by the object that has them: a Transaction, or a Snapshot still
@@ -2543,14 +2488,11 @@ protected:
     //   to detect "previous gate-return didn't lead to a CAS success"
     //   (= we stepped on peer's anti-phase).
     //
-    //   m_gate_return_tighten: progressive tightening level
-    //     L=0: window = period >> 1 (= period/2, current default)
-    //     L=k (k <= KAME_GATE_RETURN_WINDOW_CAP_LEVELS):
-    //           window halves each step (period >> (1+k))
-    //     L=k beyond cap: window stays at min, count threshold doubles
-    //           per step (T << (k − CAP))
-    //   Incremented on each detected fail; reset to 0 on any CAS
-    //   success.  Saturates at KAME_GATE_RETURN_MAX_TIGHTEN.
+    //   m_gate_return_tighten: how far the band of the spin gate is
+    //   narrowed.  Incremented on each detected fail, up to
+    //   KAME_GATE_RETURN_MAX_TIGHTEN; reset to 0 on any CAS success.
+    //   From the 2nd fail on, each step halves the upper bound of the band.
+    //   \sa ScopedNegotiateLinkage::_neg_spin_block().
     bool     m_last_gate_returned = false;
     uint8_t  m_gate_return_tighten = 0;
 
@@ -2671,11 +2613,10 @@ public:
         this->m_retries.count = x.m_retries.count;
     }
     //! Releases any tagged linkages (clearing m_transaction_started_time
-    //! when it still equals ours) so later contenders don't race against
-    //! a stale owner. Always drops tags; the primary-node tag is always
-    //! in the list on multi-nodal retries. Also clears the global
-    //! `s_privileged_tidstamp` if THIS Transaction registered it (covers the
-    //! abort path so a fair-mode escape doesn't outlive its issuing Tx).
+    //! when it is still ours) so later contenders don't race against
+    //! a stale owner, and gives back the privilege if THIS Transaction has
+    //! taken it (covers the abort path, so a fair-mode escape doesn't
+    //! outlive its issuing Tx).
     ~Transaction() {
         Snapshot<XN>::drop_tags_n_privilege();
     }
@@ -2823,7 +2764,7 @@ private:
 
     local_shared_ptr<typename Node<XN>::Packet> m_oldpacket;
     const bool m_multi_nodal;
-    // m_started_time, m_tid_bitset (and m_tagged_linkages list scaffold)
+    // m_started_time, m_tid_bitset and m_tagged_linkages
     // live on Snapshot<XN> (the base class). Transaction retains only its
     // Transaction-specific members below.
     using MessageList = fast_vector<shared_ptr<Message_<Snapshot<XN>>>, 16>;
@@ -2877,9 +2818,8 @@ void Transaction<XN>::finalizeCommitment(Node<XN> &node) {
     auto &commits = node.m_link->m_tx_commit_count;
     commits.store(commits.load(std::memory_order_relaxed) + 1,
         std::memory_order_relaxed);
-    //Clears the time stamp linked to this object and privilage.
-    // Drop all contender tags (including TAG_ON_DISTURB child tags) before
-    // zeroing m_started_time; drop_tags_n_privilege() matches on the current value.
+    // Clears our stamps, those on child linkages included, and the privilege.
+    // Before m_started_time is zeroed: drop_tags_n_privilege() compares with it.
     this->drop_tags_n_privilege();
     m_started_time = 0;
     m_oneup.release();   // yield the running slot before messaging
@@ -2912,14 +2852,6 @@ void Transaction<XN>::finalizeCommitment(Node<XN> &node) {
         m_messages.clear();
     }
 }
-
-// Helper: strict-retry escalation arbiter.
-//  at_threshold — is this iteration eligible for escalation?
-//  my_time      — the Transaction's m_started_time.
-//  escalated    — [in/out] true once this thread holds the watermark.
-//  saved_pr     — [out] previous priority to restore on success.
-// Returns true if this call flipped priority up (caller must restore
-// on commit). No-op when threshold == 0 (paper-ablation row).
 
 //! Starvation check for the revocable priorities — see
 //! KAME_STM_LOWPRIO_STARVE_MS.

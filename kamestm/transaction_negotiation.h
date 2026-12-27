@@ -24,20 +24,20 @@
 // transaction_negotiation.h
 //
 // Negotiation-layer types and primitives that surround the
-// negotiate_internal() / negotiate_after_retry_pause() implementations.
+// _negotiate_internal() / _negotiate_after_retry_pause() implementations.
 // Specifically:
 //   * retry_pause()                         — CPU-relax for CAS retry loops
 //   * effective_runners() forward decl      — hardware-aware contender helper
 //   * ScopedNegotiateLinkage<XN>            — RAII helper for retry loops,
 //                                             with the per-Linkage spin
 //                                             path / SiteState / digest
-//                                             machinery this branch adds
+//                                             machinery
 //
 // Out-of-class definitions of NegotiationCounter members and the full
-// negotiate_internal() body live in transaction_neg_impl.h.  Tuning
-// macros live in transaction_definitions.h.  Linkage::m_recent_ops_state,
-// NegSite, LivelockProbe, RunnerDigest are declared in transaction.h
-// (they're referenced from inline bodies in Snapshot/Linkage).
+// _negotiate_internal() body live in transaction_neg_impl.h.  Tuning
+// macros live in transaction_definitions.h.  Linkage::m_recent_ops_state
+// is declared in transaction.h; NegSite, LivelockProbe and RunnerDigest in
+// transaction_detail.h.
 //
 // This header is included from transaction_impl.h after transaction.h,
 // so all of Node<XN>'s nested types (Linkage, NegotiationCounter,
@@ -60,7 +60,7 @@
 namespace Transactional {
 
 // Retry-proportional randomized CPU relax for tight CAS-retry loops.
-// On retry N, issues `spins ∈ [1, min(N, 64)]` pause instructions before
+// On retry N, issues `spins ∈ [1, N]` pause instructions before
 // the next CAS attempt. Randomized count desynchronizes threads that
 // reach the same retry depth simultaneously — a fixed pause count would
 // leave them re-synchronized, re-creating the lock-step that causes
@@ -68,7 +68,7 @@ namespace Transactional {
 //
 // Pseudo-random count is produced by bit-mixing `retry` with the
 // address of the local stack variable (per-thread entropy) via golden-
-// ratio hash, reduced to [1, max_spins] by Lemire-style multiply-shift.
+// ratio hash, reduced to [1, N] by Lemire-style multiply-shift.
 // No thread-local state, no RNG call, ~5 ALU ops total.
 //
 // Purpose: on strong-memory x86 (TSO), coherence ping-pong causes all
@@ -90,7 +90,7 @@ static inline void retry_pause(int retry) noexcept {
 }
 
 // Forward declaration.  effective_runners() is the hardware_concurrency-
-// aware contender-count helper used by negotiate_internal's MIN_RUNNERS
+// aware contender-count helper used by _negotiate_internal's MIN_RUNNERS
 // / MAX_RUNNERS gating; declared here so it is visible to all of the
 // detail:: machinery (notify_n_contenders, etc.). Full definition is
 // in transaction_neg_impl.h, gated on the MIN_RUNNERS / MAX_RUNNERS
@@ -122,8 +122,7 @@ namespace Transactional {
 //! Construct at the TOP of each loop iteration, passing the Linkage,
 //! the iteration counter, and the desired tagging mode.
 //!
-//! Ctor always calls
-//! `Linkage::negotiate_after_retry_pause(retry, snap, mult_wait)` so
+//! Ctor always calls `_negotiate_after_retry_pause(retry)` so
 //! the iter starts with a livelock-free yield-to-privileged-Tx gate
 //! (self-gates at retry==0 unless fair-mode active).
 //!
@@ -135,7 +134,7 @@ namespace Transactional {
 //! lets the scope completely manage the success/failure state:
 //!
 //!   - **success** → automatically marks `m_committed = true`; the
-//!     dtor neither tags.
+//!     dtor does not tag.
 //!   - **failure** → records `m_contention_observed` (forces dtor
 //!     tag even at retry==0).
 //!
@@ -154,6 +153,9 @@ namespace Transactional {
 //!     and `m_should_tag` (retry > 0).  Lazy — leaves `commit()` and
 //!     retry==0 fast-path exits untagged.  Matches insert(online) and
 //!     release() sites.
+//!   - A HIGHEST Tx (OnEntry only), and in both modes one that
+//!     `claims_all()`, tags at ctor whatever `retry` is, and before the view
+//!     is taken.  \sa _tag_before_acquire_().
 //!
 //! Retry gating (m_should_tag = retry != 0):
 //!   - `retry >  0`: tag at ctor (OnEntry) or dtor (OnExit).
@@ -164,18 +166,16 @@ namespace Transactional {
 //!     iteration confirmed it is a contender; retry==0 fast-path is
 //!     no longer applicable).
 //!   - `retry == -1`: tag at ctor unconditionally in OnEntry mode
-//!     (always-tag); the value `0` is passed down to
-//!     `negotiate_after_retry_pause`, since the function self-gates
-//!     on fair-mode anyway.
+//!     (always-tag), after a negotiation without the retry_pause().
 //!
 //! Privilege assertion (KAME_STM_ASSERT_PRIVILEGE):
 //!   Both prior variants — the dtor-time "privileged Tx CAS failed"
 //!   check and the CAS-time "non-privileged Tx attempted CAS while
 //!   another Tx holds privilege" check — were retired as false
-//!   positives.  `negotiate_after_retry_pause` is the only
+//!   positives.  `_negotiate_after_retry_pause` is the only
 //!   livelock-free yield point: as long as it correctly returns
-//!   only when (priv==0 || priv==me), CAS-time and dtor-time
-//!   conditions are racy snapshots of the global slot and don't
+//!   only when no peer has privilege, CAS-time and dtor-time
+//!   conditions are racy snapshots of the slot and don't
 //!   reflect any negotiate-yield bypass.  Specifically, between
 //!   our negotiate's return and our CAS, another Tx may legitimately
 //!   livelock-probe-claim the slot — that thread's CAS racing ours
@@ -184,9 +184,8 @@ namespace Transactional {
 //!   is kept as a hook for future invariants that aren't expressible
 //!   as a single-snapshot equality.
 //!
-//! Definition lives here (transaction_impl.h) — only the retry-loop
-//! sites in this file use it. Forward-declared in transaction.h, with
-//! friend declarations in Node<XN> / Snapshot<XN> for the assert path.
+//! Only the retry-loop sites in transaction_impl.h use it.  Forward-declared in
+//! transaction.h, with friend declarations in Node<XN> / Snapshot<XN>.
 template <class XN>
 class ScopedNegotiateLinkage {
     //! Diagnostic env knob: `KAME_STM_CAS_BOUNDED_RETRY=1` enables
@@ -245,7 +244,7 @@ class ScopedNegotiateLinkage {
     scoped_atomic_view<PacketWrapper> m_view;
     float           m_mult_wait;             // retained from ctor for dtor's negotiate
     bool            m_eager;
-    bool            m_should_tag;            // retry != 0, or HIGHEST
+    bool            m_should_tag;            // retry != 0, HIGHEST or claims_all()
     //! `retry != 0` is a fast-path optimisation: do not pay a tag CAS until
     //! the first pass has actually collided.  For HIGHEST that optimisation
     //! is the bug.  `bundle()` walks every child with a retry==0 scope, so on
@@ -315,11 +314,11 @@ class ScopedNegotiateLinkage {
     }
     bool            m_committed = false;
     bool            m_contention_observed = false;  // forces dtor tag despite retry==0
-    //! True iff the privileged thread (s_privileged_tidstamp holder)
-    //! constructed this scope.  Cached at construction; subsequent CAS
+    //! True iff our thread had privilege on m_link when this scope was
+    //! constructed.  Cached at construction; subsequent CAS
     //! operations dispatch to STRONG (spinning) variants when set —
-    //! safe because privilege is exclusive and fair_mode blocks all
-    //! other threads' CAS, so single-thread strong cannot livelock.
+    //! safe because fair_mode keeps the other threads' CAS away from a
+    //! Linkage with a privilege stamp, so the spin does not go on for ever.
     //! Stale-true case (privilege preempted mid-scope) is bounded —
     //! scope ends quickly, and the strong CAS still terminates: it
     //! returns false on real pointer mismatch.
@@ -328,7 +327,7 @@ class ScopedNegotiateLinkage {
     //! Cached pointer into NegSite::state_map() for this scope's
     //! call-site.  Populated by NegSite::Scope at ctor entry — the hot
     //! path in _on_cas_success / _on_cas_fail (and the lease check in
-    //! negotiate_internal) dereferences this pointer instead of doing
+    //! _negotiate_internal) dereferences this pointer instead of doing
     //! a per-call unordered_map lookup.  Gated by KAME_NEGSITE_ENABLED:
     //! when all four consumers (LEGACY_GATING / ADAPT_INSTRUMENT /
     //! RUNNER_DIGEST / SPIN_BAND_GATE) are off the state is dead
@@ -336,7 +335,7 @@ class ScopedNegotiateLinkage {
     NegSite::SiteState *m_site_state = nullptr;
     //! Whether THIS scope's ctor-time negotiate fired a gate-return.
     //! Per-scope (not thread_local) so nested scopes don't overwrite
-    //! one another's correlation flag.  Written by negotiate_internal
+    //! one another's correlation flag.  Written by _negotiate_internal
     //! via the thread_local sink NegSite::last_was_gate_return(); consumed
     //! by _on_cas_fail / _on_cas_success of THIS scope only.
     bool            m_was_gate_return = false;
@@ -438,16 +437,12 @@ public:
     //! Callers that access the view (operator->, operator*, internal
     //! scope-driven CAS via compareAndSet(desired)) MUST guard with
     //! `if(!scope) continue;` after construction in their retry loop.
-    //! Sites that only use external-expected CAS
-    //! (compareAndSet(expected, desired)) may proceed unguarded since
-    //! the empty view does not affect that path.
     //!
     //! `caller_line` is auto-populated by __builtin_LINE() as a default
     //! argument — it resolves at the call site (not the ctor's
     //! definition line).  Used by KAME_ADAPT_INSTRUMENT profiling to
-    //! key NegSite::SiteState per source-line.  The per-site map is
-    //! always populated; INSTRUMENT only controls whether merged stats
-    //! are auto-dumped at thread/process exit.
+    //! key NegSite::SiteState per source-line, where
+    //! KAME_NEGSITE_ENABLED.
     ScopedNegotiateLinkage(LinkagePtr link, Snapshot<XN> &snap, int retry,
                            TagMode mode = TagMode::OnEntry,
                            float mult_wait = 2.0f,
@@ -488,7 +483,7 @@ public:
 #endif
         // Privilege-state-aware threshold for the weak tag-bit acquire:
         //
-        //   - **We hold privilege** (TID matches s_privileged_tidstamp):
+        //   - **We hold privilege** (our Reserved stamp is on the Linkage):
         //     DEFER_THRESHOLD — sole contender by design, no need to
         //     promote (and pay an extra fetch_add + release_tag_ref_).
         //   - **Otherwise** (no privilege OR someone else holds it):
@@ -502,7 +497,7 @@ public:
         // Negotiate-bypass note: a non-privileged thread "shouldn't"
         // reach this point under livelock-free design (negotiate parks
         // it in negotiate_sleep), but TOCTOU between negotiate's fast
-        // path and our s_privileged_tidstamp load makes a hard
+        // path and our acquire makes a hard
         // refusal here counter-productive (causes spurious view
         // failures and livelock — observed empirically).  We let the
         // acquire proceed; if it loses CAS, the normal weak-fail path
@@ -512,8 +507,7 @@ public:
         // stale after preemption (a peer's older Tx may have
         // overwritten our Reserved stamp via tag_as_contender).
         // Strong-mode acquire is only safe when we *actually* still
-        // hold the Reserved stamp on this Linkage (or, under Rule 0d, a
-        // validated HIGHEST tag — same predicate, see i_am_privileged_now).
+        // hold the Reserved stamp on this Linkage (a HIGHEST tag is one).
         using NC = typename Node<XN>::NegotiationCounter;
         const bool _tag_first = _tag_before_acquire_();
         bool we_hold_priv;
@@ -545,11 +539,11 @@ public:
         else
             we_hold_priv = NC::i_am_privileged_now(
                 m_snap->m_started_time, m_link.get());
-        // STRONG-mode acquire+CAS for the privileged thread: privilege
-        // is exclusive and fair_mode blocks all other threads' CAS on
-        // this linkage, so a strong spin has no peer to contend with.
-        // Single-thread strong cannot livelock by definition.  All
-        // other threads use weak acquire (the existing fast path).
+        // STRONG-mode acquire+CAS for the privileged thread: fair_mode
+        // keeps the other threads off this linkage, but for those that
+        // had negotiated before our stamp was there, so a strong spin has
+        // no lasting peer to contend with.  All other threads use weak
+        // acquire (the existing fast path).
         //
         // Threshold split: privileged uses DEFER (= last slot), all
         // others use ADAPTIVE (= second-to-last slot — drain one slot
@@ -574,7 +568,7 @@ public:
             // returns acquire_succeeded()==false (it spins until success).
             _on_cas_fail();
         }
-        // Per user ("olderがpreemptできるように"): when someone else
+        // So that an older Tx can preempt (per user): when someone else
         // holds per-Linkage privilege on this slot, force tag_as_contender
         // even on retry=0 (m_should_tag=false).  tag_as_contender's window
         // rule then decides whether to actually preempt; if we're older
@@ -661,7 +655,7 @@ public:
         else
             m_strong_mode = Node<XN>::NegotiationCounter::i_am_privileged_now(
                 m_snap->m_started_time, m_link.get());
-        // Per user ("olderがpreemptできるように"): when someone else
+        // So that an older Tx can preempt (per user): when someone else
         // holds per-Linkage privilege on this slot, force tag_as_contender
         // even on retry=0 (m_should_tag=false).  tag_as_contender's window
         // rule then decides whether to actually preempt; if we're older
@@ -738,7 +732,7 @@ public:
         else
             m_strong_mode = Node<XN>::NegotiationCounter::i_am_privileged_now(
                 m_snap->m_started_time, m_link.get());
-        // Per user ("olderがpreemptできるように"): when someone else
+        // So that an older Tx can preempt (per user): when someone else
         // holds per-Linkage privilege on this slot, force tag_as_contender
         // even on retry=0 (m_should_tag=false).  tag_as_contender's window
         // rule then decides whether to actually preempt; if we're older
@@ -1061,7 +1055,7 @@ public:
 
 private:
     //! Snapshot the thread_local gate-return flag set by the
-    //! ctor-time negotiate_internal into this scope's per-scope
+    //! ctor-time _negotiate_internal into this scope's per-scope
     //! storage, then clear the thread_local.  Called once per ctor
     //! after the negotiate call returns and before any CAS in the
     //! body.  Per-scope storage avoids nested-scope leakage where a
@@ -1227,7 +1221,8 @@ private:
     //! the delta crosses the quantum.  Then, when our TID matches the
     //! recorded committer and our lease is still in flight, fires the
     //! owner-skip → caller returns early.  No-op (returns false) for
-    //! LOWEST / UI_DEFERRABLE, or when KAME_PRIORITY_LEASE is undefined.
+    //! LOWEST / UI_DEFERRABLE / SCRIPTING, or when KAME_PRIORITY_LEASE is
+    //! undefined.
     //!
     //! \return true iff caller should return early from `_negotiate_internal`.
     bool _neg_apply_lease(
@@ -1309,39 +1304,18 @@ public:
                 (m_contention_observed || (!m_eager && m_should_tag)))
                 m_snap->tag_as_contender(m_link);
 
-            // On observed contention, wait before letting the caller
-            // re-enter the loop.  But: if our view is in Owned mode
-            // (already promoted to global ref via fetch_add), we hold
-            // a ref decoupled from m_link's tag bits — neither
-            // contender for tag-space (other acquires) nor for the
-            // CAS (other compareAndSet's) gates us.  We can fall
-            // through immediately; the caller's retry will load a
-            // fresh state.  Skip the wait entirely in that case.
+            // On observed contention, give back the view's reference here,
+            // and negotiate as long as that does not succeed; the caller
+            // then re-enters its loop.  An empty view, one in Owned mode
+            // (promoted to a global reference), and a tag reference whose
+            // pointer has changed all succeed at once.  Otherwise each
+            // attempt is a CAS that other accesses to m_link can make fail.
+            // rcnt_added is what we have added to the global count in
+            // advance, kept from one attempt to the next.
             //
-            // For TagHeld and Empty views, wait based on privilege
-            // state:
-            //
-            //   - **Someone ELSE holds privilege**: that Tx is making
-            //     progress; we won't get the CAS until it commits.
-            //     Block on the same CV slot negotiate_internal uses,
-            //     so notify_n_contenders (called by the privileged Tx
-            //     on commit) wakes us.  1ms timeout bounds latency if
-            //     no notification arrives.  Avoids burning CPU yields.
-            //   - **No privilege held / we hold privilege**: no specific
-            //     thread to wait for; a light std::this_thread::yield()
-            //     suffices to break the same-cycle re-entry pattern
-            //     without paying the mutex/CV overhead.
-            // Lock-free style release loop with privilege-aware
-            // back-off.  rcnt_added tracks our cumulative pre-pay so
-            // we only fetch_add/fetch_sub the DIFF on each iter
-            // (no-op when observed tag count is stable).
-            //   - We hold privilege: bare retry (no-op).
-            //   - Other holds privilege: CV-wait via negotiate_sleep.
-            //   - No privilege: yield.
-            // Direct negotiate call mirroring ctor's retry<0 path.
-            // m_mult_wait inherited from ctor — per-scope tuning carries
-            // through (e.g. bundle's Phase 3 childScope's smaller
-            // mult_wait stays smaller in dtor too).
+            // No retry_pause(), like the ctor with retry < 0.  m_mult_wait is
+            // inherited from ctor, so per-scope tuning carries through (e.g.
+            // bundle's Phase 3 childScope's smaller mult_wait).
             if(m_contention_observed) {
                 uintptr_t rcnt_added = 0;
                 while( !m_view.try_release_single_attempt(rcnt_added)) {

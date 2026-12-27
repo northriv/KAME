@@ -1044,7 +1044,7 @@ STRICT_TEST(static atomic<intptr_t> s_serial_abandoned = -2);
 
 // LivelockProbe TLS state — non-template, one slot per thread per
 // program (libkame defines the accessor once; modules link to it).
-// Class declaration lives in transaction.h.
+// Class declaration lives in transaction_detail.h.
 DECLSPEC_KAME LivelockProbe::State& LivelockProbe::state() noexcept {
     thread_local State v;
     return v;
@@ -1052,7 +1052,7 @@ DECLSPEC_KAME LivelockProbe::State& LivelockProbe::state() noexcept {
 
 namespace detail {
 
-    // Fires the livelock probe. The caller (negotiate_internal, which
+    // Fires the livelock probe. The caller (_negotiate_internal, which
     // has access to Snapshot's protected members via enclosing-class
     // friendship) pre-computes the tag-ownership counts and the priority
     // label, then passes plain values here.
@@ -1079,40 +1079,40 @@ namespace detail {
     //
     // Two unrelated time scales appear in the printout:
     //   tx_age_us  = age of the current Tx/Snapshot (set by Snapshot or
-    //                Transaction ctor; persists across retries — what
-    //                the verdict gates on).
+    //                Transaction ctor; persists across retries).
+    //                The verdict does not depend on it.
     //   window_ms  = inter-tick interval on this (linkage, thread) —
     //                the rate-window for my_tx_retry_rate /
     //                tx_commit_rate. NOT Tx-related; in tight retry
-    //                loops it is often sub-ms, which is why the printed
-    //                rates can look enormous (small delta divided by a
-    //                tiny window).
+    //                loops it is often sub-ms, and nothing is printed
+    //                then: only a verdict=LIVELOCK after more than
+    //                100 ms is.
     //! Returns true iff a tick concluded `verdict=LIVELOCK`. Defined
     //! out-of-class as `Node<XN>::NegotiationCounter::livelock_probe_tx_tick`.
 
 //=============================================================================
-    // Fair-mode escape: globally registered "privileged TID" mechanism.
+    // Fair-mode escape: privilege for a Tx that does not get through.
     //
     // When the livelock probe (above) returns verdict=LIVELOCK on a
     // Transaction that is the Greedy CM winner (oldest started_time,
     // all linkage tags claimed) yet making no commit progress, that Tx
-    // CAS-claims `s_privileged_tidstamp`. While the slot is non-zero AND
-    // != my_tid:
+    // turns its tags into privilege (Reserved) stamps, on each Linkage it
+    // has tagged.  While such a stamp of another Tx is on a Linkage:
     //
-    //   * the jittered gate and √C lottery in negotiate_internal's
-    //     main sleep loop are bypassed — strict Greedy CM (older
+    //   * the jittered gate and the lottery in _negotiate_internal's
+    //     main sleep loop are bypassed there — strict Greedy CM (older
     //     started_time wins → others sleep) is the sole priority
     //     mechanism, ensuring the privileged Tx makes progress
     //     against deterministic backoff alone.
-    //   * notify_n_contenders wakes the privileged TID's sleep slot
-    //     first, before walking tid_bitset.
+    //   * a wait budget does not end the wait.
     //
+    // (With KAME_PER_LINKAGE_PRIVILEGE=0, it CAS-claims the one global slot
+    // `s_privileged_tidstamp` instead, which blocks the others everywhere.)
     // Per-Transaction ownership lives on `Snapshot::m_registered_privileged`
-    // for nesting safety (see transaction.h). The slot is cleared by:
-    //   - finalizeCommitment (success): plain store(0, relaxed)
-    //   - ~Transaction (abort): same plain store
-    // — only the registering Tx holds the flag, no concurrent writer
-    // is possible, so a CAS would be overkill.
+    // for nesting safety (see transaction.h).  The stamps, or the slot, are
+    // cleared by Snapshot::drop_tags_n_privilege(), at the commit or in
+    // ~Transaction().  Always by a CAS from our own value: an older Tx may
+    // have overwritten it.
     //
     // V0 (legacy non-adaptive) and the V0↔ADAPTIVE mode switch were
     // removed in this revision: empirical ARM64 vs x86_64 comparison
@@ -1127,8 +1127,8 @@ namespace detail {
 
 // ScopedNegotiateLinkage<XN> RAII + retry_pause + effective_runners
 // forward decl live in transaction_negotiation.h.  WalkUpResult,
-// NegotiationCounter template member bodies, negotiate_after_retry_pause
-// and negotiate_internal() live in transaction_neg_impl.h.
+// NegotiationCounter template member bodies, _negotiate_after_retry_pause()
+// and _negotiate_internal() live in transaction_neg_impl.h.
 #include "transaction_negotiation.h"
 #include "transaction_neg_impl.h"
 
@@ -1772,7 +1772,7 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
         tr.m_oldpacket = make_local_shared<Packet>( *tr.m_oldpacket); //Following commitment should fail.
         return false; // destructor tags
     }
-    // scope auto-committed + tagged successful_cas via the call.
+    // scope auto-committed + called tags_successful_cas() in the call.
     STRICT_assert(tr.m_packet->checkConsistency(tr.m_packet));
     return true;
 }
@@ -2042,17 +2042,17 @@ Node<XN>::upperNode(Snapshot<XN> &shot) {
 //=============================================================================
 // ascendOneLevel() — read bundledBy and prepare to go one level up
 //
-// Reads incoming_wrapper (const &) to extract bundledBy, reverseIndex.
-// On success, loads the parent's wrapper into r.parent_wrapper via
-// *r.parent_linkage (one load_shared_ ≈ 3 atomic ops).
+// Reads bundledBy and reverseIndex through incoming_scope (const &).
+// On success, puts the parent's linkage into r.parent_linkage, and a scope
+// with a view of the parent's wrapper into r.parent_scope.
 //
-// incoming_wrapper is NOT consumed — the caller keeps it alive for the
-// staleness check at Step D (`*child_linkage != incoming_wrapper`).
-// ABA safety: the incoming_wrapper's refcount is held by the caller's
-// frame (Level 0: ScopedNegotiateLinkage view or view_copy() temporary;
-// Level N: the previous level's r.parent_wrapper).
+// incoming_scope is NOT consumed — the caller keeps it alive for the
+// staleness check at Step D (`incoming_scope != *child_linkage`).
+// ABA safety: the reference to the child's wrapper is held by that scope
+// in the caller's frame (Level 0: the ScopedNegotiateLinkage of the caller
+// of the walk; Level N: the previous level's r.parent_scope).
 //
-// No child_wrapper field is needed in WalkUpResult.
+// The child's wrapper itself is not needed in WalkUpResult.
 //=============================================================================
 template <class XN>
 inline typename Node<XN>::WalkUpResult
@@ -2170,7 +2170,7 @@ Node<XN>::findChildSlot(
 // Only the recursive call (Step B) differs between callers — passed as Recurser.
 // Steps A–E are executed here; the result (with context) is returned via
 // Steps:
-//   A. ascendOneLevel: read bundledBy, save child_wrapper, return WalkUpResult
+//   A. ascendOneLevel: read bundledBy, view the parent, return WalkUpResult
 //   B. recurse via Recurser if parent is bundled
 //   C. convertRecursiveStatus: map recursive result to this-level status
 //   D. staleness check: verify child's linkage hasn't changed
@@ -2211,7 +2211,7 @@ Node<XN>::walkUpChainImpl(const local_shared_ptr<Linkage> &child_linkage,
 
     // Step D: staleness check — compare child_linkage against
     // incoming_scope (const & kept alive by the caller's frame).
-    // No child_wrapper field needed; ABA prevented by caller's refcount.
+    // ABA is prevented by the reference that incoming_scope holds.
     if(incoming_scope != *child_linkage) {
         r.find_status = SnapshotStatus::DISTURBED;
         return r;
@@ -2297,7 +2297,7 @@ Node<XN>::snapshotForUnbundle(const local_shared_ptr<Linkage> &child_linkage,
         return SnapshotStatus::COLLIDED;
 
     // Identity check intentionally omitted:
-    //   r.parent_wrapper->packet()->node().m_link == r.parent_linkage
+    //   ( *r.parent_scope)->packet()->node().m_link == r.parent_linkage
     //   ( *r.parent_packet)->node().m_link == r.parent_linkage
     // Both can transiently fail when insert(online_after_insertion=true)
     // or release() publish the child's bundledBy and the parent's
@@ -2439,7 +2439,7 @@ Node<XN>::snapshot(Snapshot<XN> &snapshot, bool multi_nodal,
         // retries can be bounded — and it is the path a graph redraw takes when
         // it snapshots an ancestor.  See Node::throw_if_starved_.
         Node<XN>::throw_if_starved_(snapshot);
-        //! The 2L bound, asserted where it breaks rather than reported at the
+        //! The 3L bound, checked where it breaks rather than reported at the
         //! end of the run (user, 2026-08-12).  A correctly built HIGHEST must
         //! not lose a Linkage more than THREE times — interference by an
         //! OLDER HIGHEST excepted — and a bundle coming back DISTURBED is a
@@ -2474,7 +2474,7 @@ Node<XN>::snapshot(Snapshot<XN> &snapshot, bool multi_nodal,
                 && !snapshot.m_tagged_linkages.empty()
                 && (std::size_t)retry
                        > 3 * snapshot.m_tagged_linkages.size()) {
-            //! Print the state before aborting: the bound breaking says a
+            //! Print the state: the bound breaking was meant to say that a
             //! lower tier displaced us, and the only way to tell WHICH way is
             //! to see whether our own stamp is still Reserved on each Linkage
             //! we tagged, and whose stamp is there if it is not.
@@ -2565,7 +2565,7 @@ Node<XN>::snapshot(Snapshot<XN> &snapshot, bool multi_nodal,
         else {
             // Taking a snapshot inside the super packet.
             // Pass scope directly as incoming_scope (const ScopedNeg &)
-            // — no view_copy() or temporary needed.
+            // — no copy of its view or temporary needed.
             // root_lifetime keeps the root-level ScopedNeg alive so that
             // foundpacket (pointing into the Packet tree) remains valid.
             local_shared_ptr<Linkage > linkage(m_link);
@@ -2871,8 +2871,8 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
     // Use supscope.view directly throughout — it tracks the current
     // m_link state across phases.  set_view updates after each
     // successful CAS; unbundle's cas_infos loop also updates via
-    // set_view when an ancestor advances.  Saves the consume_view +
-    // local var ledger management of the previous design.
+    // set_view when an ancestor advances.  So no copy of the view has
+    // to be kept in step with it.
 
     assert(supscope->packet());
     assert(supscope->packet()->size());
@@ -2915,7 +2915,7 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
         // Pointer check + 1-arg CAS: scope loaded m_link at construction;
         // if it matches supscope's expected state, scope's internal view
         // serves as the CAS expected.  Saves 1 fetch_add + promote vs
-        // view_copy().
+        // a copy of the view.
         if(scope.operator->() != supscope.operator->()) {
             scope.confirm_contention();
             return BundledStatus::DISTURBED;
@@ -2989,8 +2989,8 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
                 }
                 SerialGenerator::gen(child_scope->m_bundle_serial); //Lamport: advance past sub-node serial.
                 // Pass child_scope directly — bundle_subpacket uses its
-                // view for unbundle / recursive bundle, eliminating the
-                // previous view_copy + temporary subscope dance.
+                // view for unbundle / recursive bundle, without a copy or
+                // a temporary scope.
                 BundledStatus status = bundle_subpacket( &supscope,
                     child, child_scope, subpacket_new, snap, bundle_serial, num_detached);
                 switch(status) {
@@ -3092,7 +3092,7 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
             }
             // Pointer check + 1-arg CAS: verify childScope loaded
             // the same wrapper we saved in Phase 1, then CAS to
-            // bundled_ref.  Saves view_copy's fetch_add + promote.
+            // bundled_ref.  Saves the fetch_add + promote of a copy.
             {
                 bool child_cas_ok =
                     (childScope.operator->() == subwrappers_org[i].get());
@@ -3105,7 +3105,7 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
                 if(child_cas_ok) {
                     // Phase 3 child-CAS succeeded: this child's linkage
                     // just transitioned from "owns its own packet" to
-                    // BundledRefWrapper (bundled into supernode).
+                    // a reference to the supernode (bundled into it).
                     // From the child linkage's perspective this is a
                     // real BUNDLE event — record it so the per-Linkage
                     // flip detector sees the BUNDLE side too, not only
@@ -3178,7 +3178,7 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
             // circuit their Null-slot reverseLookup when the observed
             // root is missing (mid-bundle).  Default globalroot is
             // correct: for `is_bundle_root=true` the reverseLookup
-            // self-alias branch (:1593, `&superpacket->node()==this`)
+            // self-alias branch (`&superpacket->node()==this`)
             // makes newpacket alias superwrapper's packet, i.e. the
             // bundle's global root.
             newpacket->m_missing = false;
@@ -3228,7 +3228,7 @@ Node<XN>::bundle(ScopedNegotiateLinkage<XN> &supscope,
             child->m_link->tags_successful_cas(started_time);
         }
         // scope.compareAndSetWithHint above already auto-committed +
-        // tagged successful_cas on supernode.m_link.
+        // called tags_successful_cas() on supernode.m_link.
         break;
     }
     return BundledStatus::SUCCESS;
@@ -3309,7 +3309,7 @@ Node<XN>::commit(Transaction<XN> &tr) {
     // with those stand-alone ops.
     //
     // Downstream effect: the bundle/unbundle-level kind-gated gate-
-    // return in negotiate_internal piggybacks only when peer is also
+    // return in _negotiate_internal piggybacks only when peer is also
     // a multilevel Tx (kind ∈ {BUNDLE, UNBUNDLE}), preserving the
     // SingleTransaction's adaptive-sleep fairness window.  Multinodal
     // commits previously stamped `MultiNodalCommit` (=3) — now folded
@@ -3468,7 +3468,7 @@ Node<XN>::unbundle(const int64_t *bundle_serial, Snapshot<XN> &snap,
     assert( !subscope->hasPriority());
 
 // Pass subscope directly as incoming_scope (const ScopedNeg &)
-// — no view_copy() or temporary needed.
+// — no copy of its view or temporary needed.
     local_shared_ptr<Packet> *newsubpacket;
     CASInfoList cas_infos;
     SnapshotStatus status = snapshotForUnbundle(subscope.linkage(),

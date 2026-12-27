@@ -42,7 +42,7 @@ KAME node tree in continuous research-lab use since around 2010 (its
 test suite on macOS clang, Linux gcc/clang (64-bit + 32-bit),
 Windows MinGW64 + lld, and Windows MSVC.
 
-**Try it** (builds the 19-test standalone suite; see
+**Try it** (builds the standalone suite of 28 tests; see
 [Build / Use](#build--use) to consume the library from your own project):
 
 ```bash
@@ -66,8 +66,11 @@ shared home (shared with the pool allocator), and are included header-only here
 | `xwaitcell.h` | `XWaitCell` — timed wait-on-address, the primitive a losing transaction parks on. **Mutex-less** on macOS (`__ulock_wait`) and Linux (`futex(FUTEX_WAIT_PRIVATE)`); portable mutex + condvar fallback elsewhere (see [Realtime behaviour](#realtime-behaviour)) |
 | `threadlocal.h` + `threadlocal.cpp` | `XThreadLocal<T, Tag>` with deterministic per-thread teardown |
 | `xtime.h` + `xtime.cpp` | Monotonic time helpers used by Lamport-clock serial numbers |
-| `transaction.h`, `transaction_definitions.h`, `transaction_impl.h`, `transaction_signal.h` | The STM core: `Snapshot<XN>`, `Transaction<XN>`, `Node<XN>`, `Talker<...>` |
-| `transaction_negotiation.h`, `transaction_neg_impl.h` | Negotiated retries (adaptive backoff used by the `iterate_commit` family) |
+| `transaction.h`, `transaction_impl.h`, `transaction_signal.h` | The STM core: `Snapshot<XN>`, `Transaction<XN>`, `Node<XN>`, `Talker<...>`.  Include `transaction.h`; the one source file that instantiates your node class also includes `transaction_impl.h` |
+| `transaction_definitions.h`, `transaction_detail.h` | Compile-time settings, and what `transaction.h` is built on: priorities, wait budgets, thread-local state |
+| `transaction_negotiation.h`, `transaction_neg_impl.h` | [Collision negotiation](#collision-negotiation): who retries now and who waits |
+| `transaction_journal.h` | Optional: a bounded, ordered record of committed changes, which the application fills from its listeners |
+| `fast_vector.h`, `support.h` | A small vector with inline storage; symbol-visibility macros for a build without the rest of KAME |
 
 Out of scope (lives in `kame/` proper): `XNode`, the higher-level
 node hierarchy on top of `Transactional::Node`.  Pull-out of that
@@ -109,13 +112,19 @@ node.iterate_commit([](Transaction<NodeA> &tr) {
 3. `commit()` does a single CAS on `Linkage`; if `packet != m_oldpacket` a conflict is detected and the transaction retries.
 4. Listeners receive deferred events only after a successful commit — no intermediate states are visible.
 
+`iterate_commit_while(lambda)` lets the caller abort the retry loop (return `false` from the lambda to stop), enabling conditional transactions.
+
+> **Caution:** Taking a nested `Snapshot` inside a transaction can trigger bundling, which may cause the transaction's CAS to always fail. This is not a data corruption issue but a liveness issue — the transaction retries indefinitely. This occurs when the `Snapshot` target is an ancestor of the transaction target, or when hard links exist (a child with two parents) and a `Snapshot` on one parent's tree interferes with the other. Use `tr[*node]` instead of a nested `Snapshot` in these situations.
+>
+> The hard-link case is formally modelled in `tests/tlaplus/BundleUnbundle_hardlink_*.tla` (seven topology/pattern variants, incl. the conditional nested-sub-bundle gate-scope model); see `tests/VERIFICATION.md` §5.
+
 ## Lock-free atomic shared pointer
 
 The O(1) snapshot reads and CAS-based commits above require a shared pointer that is itself lock-free. `atomic_shared_ptr` (in `kamepoolalloc/atomic_smart_ptr.h`, introduced in January 2006 as part of the 2.0-beta3 rewrite) provides this. It is a custom implementation of what C++20 calls `std::atomic<shared_ptr>`.
 
 The core technique embeds a small **local reference counter** in the low bits of the pointer to the reference-control block — bits guaranteed zero by allocator alignment. `acquire_tag_ref_()` atomically increments this local counter via CAS to "pin" the pointer for reading; `release_tag_ref_()` decrements it. Between these two calls, even if another thread swaps the pointer, the object cannot be freed because the local count is non-zero. A separate **global reference counter** in the control block tracks long-lived ownership (copies held across scopes). Setters transfer any outstanding local count to the global counter before swapping, so `release_tag_ref_()` can fall back to decrementing the global counter if the pointer changed.
 
-For types that inherit `atomic_countable` (notably `Payload`), the global reference counter is stored inside the object itself (**intrusive counting**), eliminating a separate heap allocation per shared-pointer instance. Non-intrusive types get an external control block (`atomic_shared_ptr_gref_`).
+For types that inherit `atomic_countable` (`Payload`, `Packet` and `PacketWrapper` do), the global reference counter is stored inside the object itself (**intrusive counting**), eliminating a separate heap allocation per shared-pointer instance. Non-intrusive types get an external control block (`atomic_shared_ptr_gref_`).
 
 **Comparison with standard-library implementations (as of late 2024):**
 
@@ -128,49 +137,55 @@ For types that inherit `atomic_countable` (notably `Payload`), the global refere
 
 The CAS primitives and memory barriers delegate to `std::atomic` and `std::atomic_thread_fence` (`kamepoolalloc/atomic.h` / `atomic_mfence.h`). The earlier hand-written x86 / PowerPC / ARM assembly fences have been removed in favour of this portable C++17 path.
 
-**Multi-node consistency** is achieved through a *bundling* protocol: a parent packet absorbs child packets via multi-phase CAS protocol, making the entire subtree consistent under a single atomic pointer. A `m_missing` flag marks packets with stale children, driving re-bundling on demand.
+## Bundling
 
-**Collision negotiation (livelock-free, priority/age-ordered):** when two
-transactions repeatedly collide, the negotiate machinery
-(`ScopedNegotiateLinkage::_negotiate()`) lets a single *oldest* transaction
-win rather than letting them busy-retry against each other. Each transaction
-carries a fixed `m_started_time` tidstamp (start time packed with its thread
-id, never re-stamped across retries); on contention it tags each contended
-linkage's own `m_transaction_started_time` slot via
-`Snapshot::tag_as_contender()` under an **oldest-wins** rule (older = earlier
-start) applied *within a priority class* — a validated `HIGHEST` tag is never
-overwritten by a lower-priority tagger (Rule 0c: priority sits above age for
-the HIGHEST class) — with a symmetric ~100 µs `KAME_STM_PREEMPT_WINDOW_US`
-burst window damping preemption between near-contemporaneous threads. A transaction that
-keeps losing escalates its tag to a *privileged* (Reserved-kind) stamp once
-the livelock probe fires (eligibility keyed on tag-ownership + retry count,
-not wall-clock age); after `KAME_STM_CLAIM_ALL_RETRIES` (64) retries, passes
-of the loops inside one attempt included, it places such a stamp on every
-linkage *before* it reads it, as a `HIGHEST` transaction does from the start on
-nearly all of them. Only Reserved stamps hard-block a peer's CAS
-(`fair_mode_blocks_me`) — a plain tag merely shortens the loser's adaptive
-backoff. Priority bands modulate expiry: only LOW-priority holders (LOWEST /
-UI_DEFERRABLE / SCRIPTING) can be expired or evicted; NORMAL / HIGHEST
-(measurement / driver-critical) are immune. Tags are released by
-`drop_tags_n_privilege()` (a CAS-based mine-only clear) at commit success, at
-`~Transaction()` (abort / RAII), and at standalone-`Snapshot` completion.
-Non-privileged contenders **park** (adaptive backoff, then a timed
-wait-on-address — `XWaitCell`, mutex-less on macOS and Linux; see
-[Realtime behaviour](#realtime-behaviour)) instead of spinning, so the
-oldest / highest-priority transaction
-makes progress ahead of the parked contenders — model-checked livelock-free in TLA+ (the Layer-2
-`BundleUnbundle_*_LLfree` specs below model this per-linkage tag as a
-per-node `priorityTag`; see [tests/VERIFICATION.md](tests/VERIFICATION.md) §3
-— exhaustive for the checked thread counts and tree shapes). The global
-`s_privileged_tidstamp` / `try_register_privileged_tidstamp` slot is the
-`KAME_PER_LINKAGE_PRIVILEGE=0` fallback, compiled out by default. This
-replaces the earlier proportional-timestamp-wait backoff.
+One CAS commits a whole subtree because of *bundling*: a parent packet absorbs
+the packets of its children in several CAS steps, and then a single atomic
+pointer holds the entire subtree.  An `m_missing` flag marks a packet that does
+not have the latest packets of its children; the next `Snapshot` of that node
+bundles them again.
 
-`iterate_commit_while(lambda)` lets the caller abort the retry loop (return `false` from the lambda to stop), enabling conditional transactions.
+## Collision negotiation
 
-> **Caution:** Taking a nested `Snapshot` inside a transaction can trigger bundling, which may cause the transaction's CAS to always fail. This is not a data corruption issue but a liveness issue — the transaction retries indefinitely. This occurs when the `Snapshot` target is an ancestor of the transaction target, or when hard links exist (a child with two parents) and a `Snapshot` on one parent's tree interferes with the other. Use `tr[*node]` instead of a nested `Snapshot` in these situations.
->
-> The hard-link case is formally modelled in `tests/tlaplus/BundleUnbundle_hardlink_*.tla` (seven topology/pattern variants, incl. the conditional nested-sub-bundle gate-scope model); see `tests/VERIFICATION.md` §5.
+When transactions collide, `ScopedNegotiateLinkage::_negotiate()` lets the
+*oldest* one win and makes the others wait, so that they do not go on
+disturbing each other.
+
+* **Age.**  A transaction carries one stamp, `m_started_time`, for all its
+  retries: start time in µs, priority class and thread id.  The earlier start is
+  the older; within the same µs, the smaller thread id is.
+* **Tags.**  With `Snapshot::tag_as_contender()` a transaction writes its stamp
+  into the slot `m_transaction_started_time` of a linkage: on its own node from
+  the start, elsewhere after it has collided there.  As a rule only an older
+  transaction overwrites a tag.  There are three exceptions.  A lower priority
+  never overwrites a `HIGHEST` tag, however old it is itself.  `HIGHEST` takes
+  over the privileged stamp of a lower priority that it has been stuck behind
+  for 100 µs (`KAME_STM_PREEMPT_WINDOW_US`).  And for the first 100 µs of its
+  life, a transaction with privilege goes before an older one without.
+* **Waiting.**  A plain tag makes a younger transaction wait for a time that
+  grows with the difference in age.  It backs off, then **parks** on a timed
+  wait-on-address (`XWaitCell`, mutex-less on macOS and Linux; see
+  [Realtime behaviour](#realtime-behaviour)).  `HIGHEST` never parks: it only
+  spins, behind an older `HIGHEST`.
+* **Privilege.**  A *Reserved* stamp keeps every younger transaction waiting
+  until the stamp is gone (`fair_mode_blocks_me`).  A transaction turns its tags
+  into such stamps once the livelock probe finds that it owns all of them and
+  still keeps retrying.  After `KAME_STM_CLAIM_ALL_RETRIES` (64) retries, passes
+  of the loops inside one attempt included, it places one on every linkage
+  *before* it reads it, as a `HIGHEST` transaction does from the start on nearly
+  all of them.
+* **Expiry.**  Only the privilege of the low priorities (`LOWEST`,
+  `UI_DEFERRABLE`, `SCRIPTING`) expires, after about 50 ms.  That of `NORMAL` and
+  `HIGHEST`, which measurement and drivers use, never does.
+* **Release.**  `drop_tags_n_privilege()` clears a transaction's own stamps, by
+  CAS: at the commit, in `~Transaction()`, and when a stand-alone `Snapshot`
+  is complete.
+
+TLC checks this for livelock in the Layer-2 `BundleUnbundle_*_LLfree` specs,
+exhaustively for the thread counts and tree shapes listed in
+[tests/VERIFICATION.md](tests/VERIFICATION.md) §3; the tag of a linkage is the
+`priorityTag` of a node there.  (`KAME_PER_LINKAGE_PRIVILEGE=0` keeps the
+privilege in one global slot, `s_privileged_tidstamp`, instead.)
 
 ## Comparison with other STM designs
 
@@ -293,7 +308,7 @@ Three facts a deployment can act on:
   subtree.  What bounds it in practice: a HIGHEST tag *is* a Reserved
   privilege claim, planted on scope entry *before* the view is taken (with
   a `seq_cst` fence between the two — the guarantee is StoreLoad, which
-  neither the release store nor the own-location verify provides), and no
+  the release CAS that plants the tag does not give on ARM64), and no
   lower-priority tagger ever overwrites it (Rule 0c).  Measured effect of
   the shield: slow commits 62 → 15 per 900 s (5.4σ), organic privilege
   grants ~30×, +4–6 % throughput, no tier paying.  The result is an
@@ -358,8 +373,9 @@ measured attempts sit at 1.002 mean / 5 worst.  A finite bound exists for
 each checked configuration; none is established for a deployment, whose
 arrival stream never drains.  "Retries are not bounded" means that, not
 "retries can diverge": a losing transaction escalates to a privileged stamp
-every peer must yield to.  That escalation is the *divergence* argument, not
-the common case — it is probe-gated and fires a few times per million
+every peer must yield to — when the livelock probe says so, and after 64
+retries in any case.  That escalation is the *divergence* argument, not
+the common case: it fires a few times per million
 commits, because a short CAS race resolves first.  Details in
 [tests/VERIFICATION.md](tests/VERIFICATION.md).
 
@@ -508,28 +524,33 @@ returned is fine.
 
 ## Build / Use
 
-This is intended to be consumed from a parent build (KAME itself, or
-a downstream user's CMake/qmake project).  Add to your INCLUDEPATH:
+With CMake, `kamepoolalloc` next to `kamestm` (only its headers are needed):
 
 ```cmake
-target_include_directories(your_target PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/path/to/kamestm
-    ${CMAKE_CURRENT_SOURCE_DIR}/path/to/kamepoolalloc)
+add_subdirectory(kamestm)
+target_link_libraries(your_target PRIVATE kamestm::kamestm)
 ```
 
-Compile `kamestm/threadlocal.cpp` + `kamestm/xthread.cpp` +
-`kamestm/xtime.cpp` into your target.
+Or install both under one prefix, and use
+`find_package(kamestm CONFIG REQUIRED)` in place of `add_subdirectory`:
 
-A stand-alone `kamestm.pro` / `CMakeLists.txt` producing a
-`libkamestm.dylib` is on the roadmap.
+```bash
+cmake -S kamepoolalloc -B build-pool && cmake --build build-pool && cmake --install build-pool --prefix <prefix>
+cmake -S kamestm -B build-stm -DKAMESTM_BUILD_TESTS=OFF && cmake --build build-stm && cmake --install build-stm --prefix <prefix>
+```
+
+Without CMake, add both directories to the include path and compile
+`kamestm/threadlocal.cpp`, `kamestm/xthread.cpp` and `kamestm/xtime.cpp` into
+your target.  `kamestm.pro` builds the library with qmake.
 
 ## Tests
 
 Built by the `tests/` CMake scaffold and run with `ctest`
 (`cmake -S tests -B build && cmake --build build && ctest --test-dir build`):
-**27 registered tests**, plus three drivers that are built but deliberately not
-registered because they take command-line arguments and are run on purpose (the
-two `*_mixed` throughput drivers and `transaction_latency_bench`).
+**28 registered tests**, plus four programs that are built but deliberately not
+registered, because their numbers depend on the machine and on command-line
+arguments: the two `transaction_payload_integrity_*mixed_test` throughput
+drivers, `transaction_latency_bench` and `latency_floor`.
 Five layers, from primitive to whole-protocol:
 
 **Primitives** — the lock-free building blocks, exercised directly:
@@ -550,6 +571,7 @@ Five layers, from primitive to whole-protocol:
 | `transaction_test` | simultaneous transactions on tree-structured objects |
 | `transaction_dynamic_node_test` | transactions that **insert / remove / swap** node links concurrently |
 | `transaction_negotiation_test` | transactions of *different periodicities* — the slow loop never commits unless the fast loop yields to it via the privileged-Tx negotiation (`ScopedNegotiateLinkage::_negotiate()`: the older/starved Tx escalates to a privileged Reserved tag and the fast loop parks) |
+| `transaction_journal_test` | the bounded ring of `transaction_journal.h`: whatever does not fit is counted, a full ring refuses a record, the order across a wrap |
 | `transaction_lookup_memo_test` | the memo of the last payloads looked up by a `Snapshot` or a `Transaction`: the same payloads as a fresh lookup gives, the clone after a write, and nothing of a node that has been released |
 
 **Payload-integrity stress** — Synchrobench-style mixed-contention throughput
@@ -579,6 +601,7 @@ deterministically through the public API:
 | `transaction_starvation_test` | the starvation bound on revocable (LOW-band) priorities; the production default (10 s, `KAME_STM_LOWPRIO_STARVE_MS`, arming after `KAME_STM_LOWPRIO_STARVE_MIN_RETRIES = 2` retries) is exercised by *not* firing in the uncontended arm |
 | `transaction_sleep_in_tx_test` | debug-only detector for `msecsleep()` inside a Transaction (built `-UNDEBUG`, or it would pass having checked nothing) |
 | `transaction_priv_strip_test` | white-box: `tag_as_contender`'s Rule 0 — HIGHEST strips a stuck foreign non-HIGHEST privilege stamp |
+| `transaction_highest_older_wins_test` | white-box: a `HIGHEST` commit is held by the privileged stamp of an older `HIGHEST`, and completes once it is gone; a plain tag, or the privilege of a lower priority, does not hold it.  A NORMAL commit is held by such a stamp, too |
 | `transaction_priv_expiry_test` | white-box: the expiry rules on the negotiation predicates themselves, both agreeing consumers |
 | `transaction_priv_pin_test` | the behavioural net over the same fix: **no thread may ever be pinned for a watchdog-class stretch**, keeping a 2026-07-30 field crash (SIGABRT via the negotiation HANG watchdog) as a regression |
 | `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
@@ -588,7 +611,9 @@ deterministically through the public API:
 | `transaction_move_test` | white-box: the tags and the privilege of a transaction are cleared once, by the object that has them, also after a move (Python's `Transaction(node)` is moved) or a copy |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base; and throws `NodeNotFoundError`, which can be caught, if the node has left the supernode |
 | `transaction_priority_mixed_test` | the deployment's role mix — HIGHEST acquisition, a budgeted NORMAL downstream, a main-thread UI doing snapshots + structural churn, SCRIPTING — under a stall watchdog (any thread stuck > 5 s = livelock = FAIL). `KAME_MIX_*` add an OS-scheduling arm (`SCHED_FIFO`, pinning from the affinity mask, SCHED_IDLE starvation; Linux, and `SKIPPED` when unprivileged), the cross-subtree `XSecondaryDriver` role, and the record-commit latency distribution with an optional deadline assertion |
+| `transaction_nosyscall_highest_test` | the program above once more, for 6 s with `KAME_MIX_NOSYSCALL=1`: on Linux/x86-64 the kernel (seccomp) reports any system call that the acquisition thread makes while at `HIGHEST`; elsewhere that check is skipped |
 | `transaction_latency_bench` | the per-commit latency *tail* (not throughput) under four symmetric threads; not registered, because absolute latencies are machine-specific. Pure observation — it times `iterate_commit` from outside |
+| `latency_floor` | the same clock and histogram without any STM: what the machine itself adds to the tail; not registered either |
 
 **Formal / memory-model verification** — see *Formal verification* above and
 [`tests/VERIFICATION.md`](tests/VERIFICATION.md).  GenMC RC11-model-checks both

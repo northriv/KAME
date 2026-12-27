@@ -156,20 +156,17 @@
 
 // --- Debug / assert -------------------------------------------------
 
-// Assert that the given Snapshot/Transaction is NOT currently the
-// fair-mode privileged Tx.  Use at any CAS-fail / loop-fail site to
-// catch livelock-free invariant violations: a privileged Tx must make
-// forward progress, so failing a CAS or re-iterating a spin loop
-// while privileged means some other thread bypassed the fair-mode
-// yield (= a bug in the negotiate / tag_as_contender coverage).
-// Default 0 (production); enable with `-DKAME_STM_ASSERT_PRIVILEGE=1`
-// for debug builds.
+// Kept for checks that a privileged Tx makes progress; nothing reads it at
+// present.  Two such checks were retired as false positives (see the class
+// comment of ScopedNegotiateLinkage).  The assertion in
+// `ScopedNegotiateLinkage::_on_cas_fail` does not depend on it: it is on
+// whenever NDEBUG is not defined.
 #ifndef KAME_STM_ASSERT_PRIVILEGE
 #define KAME_STM_ASSERT_PRIVILEGE 0
 #endif
 
-// Livelock fallback path (kept enabled by default; see negotiate_internal
-// comments for the LIVELOCK verdict).
+// Nothing reads it any more: the livelock probe and the privilege that
+// follows its verdict (see `_negotiate_internal`) are always on.
 #ifndef KAME_STM_LIVELOCK_FALLBACK
 #define KAME_STM_LIVELOCK_FALLBACK 1
 #endif
@@ -216,20 +213,17 @@
 #  error "KAME_ENABLE_SPIN_BAND_GATE requires 64-bit lock-free atomics; disable it on this target."
 #endif
 
-// Per-Linkage privilege overlay.  When ON (= 1, default), a Tx that
-// successfully claims the global fair-mode privilege also walks its
-// m_tagged_linkages and CAS-upgrades the kind field of each slot from
-// {NONE/BUNDLE/UNBUNDLE} to Reserved (= 3) — peers checking
-// `is_priv_stamp` on that Linkage will yield even after the global
-// slot has been preempted.  See "Plan A Step 2" commit on the branch.
+// Where privilege is recorded.
 //
-// When OFF (= 0), the claim's per-Linkage CAS walk is compiled out and
-// `_fair_blocks` only considers the global slot — i.e. the C++ matches
-// the pre-Step-2 (global-only) behaviour.  Useful for A-B benches when
-// the per-Linkage overlay is suspected to add overhead without a
-// matching throughput gain on a given workload + hardware combination.
+// ON (= 1, default): on each Linkage.  A Tx that takes privilege changes the
+// kind field of the stamps it has placed from {NONE/BUNDLE/UNBUNDLE} to
+// Reserved (= 3), and places Reserved stamps from then on.  Peers that see
+// one (`is_priv_stamp`) yield on that Linkage only, so that several Txs can
+// have privilege on different Linkages.
 //
-// Default: ON (= 1).  Disable with -DKAME_PER_LINKAGE_PRIVILEGE=0.
+// OFF (= 0): in one global slot, `s_privileged_tidstamp`.  One Tx at a time
+// has privilege, and the others yield everywhere.  Useful for A-B benches.
+// Disable with -DKAME_PER_LINKAGE_PRIVILEGE=0.
 #ifndef KAME_PER_LINKAGE_PRIVILEGE
 #define KAME_PER_LINKAGE_PRIVILEGE 1
 #endif
@@ -249,37 +243,43 @@
 #define KAME_STM_DISABLE_JITTER 0
 #endif
 
-// Gate coefficient: gate opens when mult_wait * GATE_MULT * dt * J < dt2.
-// Smaller = more permissive (threads break out sooner).  Default 0
-// (closed) — adaptive path supersedes this on the production path.
+// Gate coefficient: a waiting thread goes on once
+// mult_wait * GATE_MULT * dt * J < dt2, where dt is how much younger it is
+// than the Tx it met, and dt2 the age of the Tx now on the slot.
+// Smaller = more permissive (threads break out sooner); 0 = closed.
 #ifndef KAME_STM_GATE_MULT
 #define KAME_STM_GATE_MULT 1.0f
 #endif
 
-// Multiplier on the √C lottery threshold.  1 = ~√C bypass per iteration.
+// Multiplier on the lottery threshold: in each round a waiting thread goes
+// on with probability LOTTERY_MULT / C_obs, i.e. about LOTTERY_MULT of the
+// C_obs contenders do.  Off by default, see KAME_STM_DISABLE_LOTTERY.
 #ifndef KAME_STM_LOTTERY_MULT
 #define KAME_STM_LOTTERY_MULT 1
 #endif
 
-// Cap on threads simultaneously in the CAS-retry loop.  Positive =
-// excess lottery winners fall through to the sleep path to limit
-// simultaneous-CAS bursts.  Gate winners (earned priority) are never
-// capped.
+// Cap on threads simultaneously in the CAS-retry loop: a waiting thread
+// passes the gate above only while fewer threads than this are running;
+// otherwise it falls through to the sleep path, which limits
+// simultaneous-CAS bursts.
 //  -1 = auto (hardware_concurrency(), fallback to max(C_obs))
-//   0 = disabled
+//   0 = disabled (no cap)
 //   N > 0 = fixed threshold
 #ifndef KAME_STM_MAX_RUNNERS
 #define KAME_STM_MAX_RUNNERS 2
 #endif
 
-// Floor on concurrent runners; lottery wins are denied while fewer
-// than this many runners are active so the wake pipeline has room.
-//  -1 = auto, 0 = disabled, N > 0 = fixed
+// Floor on concurrent runners.  While fewer threads than this are running,
+// a thread in the sleep loop wakes sleepers to make up the number.  The
+// owner-skip of the lease and the lottery are allowed only then, too.
+//  -1 = auto (as above), N > 0 = fixed
+//   0 = disabled (also the sleep in chunks and the spin behind a
+//       privileged peer)
 #ifndef KAME_STM_MIN_RUNNERS
 #define KAME_STM_MIN_RUNNERS -1
 #endif
 
-// --- Adaptive-lease tuning (see lease block in negotiate_internal) -
+// --- Adaptive-lease tuning (see `_neg_apply_lease`) -----------------
 
 // Per-Linkage `lease_us` drift schedule.  Asymmetric: growth scales
 // with C (capped) so heavy contention climbs quickly; shrink is a
@@ -321,7 +321,8 @@
 
 // --- Fair-mode escape thresholds ------------------------------------
 
-// Age-preempt window for the privileged-TID slot: challenger must be
+// Age-preempt window for the global privilege slot
+// (KAME_PER_LINKAGE_PRIVILEGE=0 only): challenger must be
 // older than holder by ≥ this many µs to preempt.
 #ifndef KAME_STM_PRIV_PREEMPT_WINDOW_US
 #  if defined(_WIN32) || defined(WINDOWS) || defined(__WIN32__)
@@ -331,73 +332,26 @@
 #  endif
 #endif
 
-
-
-//! (C) Hand control back once the accumulated sleep budget reaches this many
-//! ms, REGARDLESS of tag state — i.e. an actual ceiling on how long the
-//! negotiator may hold a transaction before letting it try.  Unlike (B), whose
-//! `empty()` condition stops applying the moment a failed attempt tags the Tx
-//! (so it grants one early return and then escalation resumes), this is a
-//! bound, and the number has units: the latency you are willing to accept
-//! before spending an attempt.  0 disables.
-// Wait budget (Transactional::ScopedWaitBudget): a caller-supplied soft
-// bound on how long negotiation may WAIT.  Default ON — it is a feature,
-// not a tuning knob.  The gate exists so a build can prove the negotiator
-// is byte-identical without it, and so a minimal embedding can drop it.
-// With 0 the API is not declared at all, so a caller that expects a budget
-// gets a compile error rather than a silent no-op.
 // Starvation bound for the priorities whose privilege can be REVOKED.
 //
-// The rule (user): a priority that can have its privilege taken away must be
-// given a way to fail.  Revocability without a failure path is not fairness, it
-// is a starvation guarantee — the thread keeps retrying with no protection and
-// no exit.  The revocable set is exactly the one `stamp_is_expired_lowprio`
-// acts on, i.e. `lowprio_mask_for_current_priority()`: LOWEST, UI_DEFERRABLE,
-// SCRIPTING.  NORMAL and HIGHEST are excluded by the same symmetry — their
-// privilege never expires, so they are never revoked and need no failure path,
-// and a driver record must not be lost to STM contention.
+// The rule: a priority that can have its privilege taken away must be given a
+// way to fail.  Without one the thread keeps retrying with no protection and
+// no exit.  These priorities are the ones that `stamp_is_expired_lowprio`
+// acts on: LOWEST, UI_DEFERRABLE and SCRIPTING.  The privilege of NORMAL and
+// HIGHEST never expires, so they need no way to fail, and a driver's record
+// must not be lost to STM contention.
 //
-// The risk is not theoretical, and this codebase just increased it: a HIGHEST
-// acquisition loop never negotiates (XPrimaryDriverWithThread::
-// AcquisitionPriority) and a budget-carrying thread stops waiting, so slow
-// below-NORMAL work on a node those touch — a graph redraw, a script reading
-// it — can be retried indefinitely.  The only existing exit is the negotiation
-// HANG watchdog, which `abort()`s the whole process after 3 x 5 s; an exception
-// in the starved thread is strictly better than that.
+// Reaching the bound calls `Transactional::starvationHandler()`.  With no
+// handler installed — the default — nothing happens and the transaction keeps
+// retrying.  A host opts in by installing a handler that throws a type it
+// already catches; transaction_detail.h says why the type is the host's.
 //
-// 1000 ms has provenance rather than being invented: the Priority enum's
-// original doc-comment promised SCRIPTING "yields to *everything* for the first
-// second of any contention, then claims privilege so the request still
-// eventually completes".  Privilege never fires (grants measured 0.000 in every
-// configuration), so that promise was never kept.  This keeps it by the other
-// route — instead of "then claims privilege", "then gives up cleanly".
-// On by default, which is safe because the CONSEQUENCE is opt-in: reaching the
-// bound calls `Transactional::starvationHandler()`, and with no handler
-// installed — the default — nothing happens and the transaction keeps retrying
-// exactly as before.  A host opts in by installing a handler that throws a type
-// it already catches.
-//
-// That indirection is not decoration.  A first cut threw a new
-// `StarvationTimeoutError` unconditionally, which was a crash risk: KAME catches
-// XKameError at its connector boundaries and nowhere catches
-// std::runtime_error, there is no QApplication::notify override and no try/catch
-// around app.exec(), and main.cpp puts the whole GUI thread at UI_DEFERRABLE —
-// so a new type escaping a Qt slot terminates the process, a worse outcome than
-// the freeze the bound prevents.  Covering it type-by-type meant seven thread
-// entry points plus six connector chains; one host-installed handler is one
-// place.
-//
-// Was 1000 ms (provenance: the Priority enum's original doc promised SCRIPTING
-// "yields to everything for the first second, then claims privilege" — grants
-// measured 0.000, so a 1 s give-up kept the promise by the other route).
-// Raised to 10 s (user, 2026-07-30, after the T1Mode incident): the throw
-// lands in constructors and Qt-adjacent paths that cannot all be made
-// exception-safe, so firing must be RARE — the bound's role is no longer
-// responsiveness but a last exit BEFORE the 3 x 5 s HANG watchdog aborts the
-// process: the UI thread unfreezes with an error and the user gets the chance
-// to SAVE DATA.  Transient bursts that starve the UI for 1-2 s now resolve by
-// seniority (older-wins) instead of by a throw that restarts the transaction
-// forever-young.
+// 10 s, so that it fires RARELY: the exception lands in constructors and
+// Qt-adjacent paths that cannot all be made exception-safe.  It is a last
+// exit, at which the UI thread unfreezes with an error and the user can SAVE
+// DATA; in Debug builds it comes before the HANG watchdog aborts the process
+// (3 x 5 s).  A UI that starves for 1-2 s gets through by seniority (older
+// wins); an exception would only restart its transaction, forever young.
 #ifndef KAME_STM_LOWPRIO_STARVE_MS
 #  define KAME_STM_LOWPRIO_STARVE_MS 10000   // 10 s (user, 2026-07-30)
 #endif
@@ -418,6 +372,12 @@
 #define KAME_STM_LOWPRIO_STARVE_MIN_RETRIES 2
 #endif
 
+// Wait budget (Transactional::ScopedWaitBudget): a caller-supplied soft
+// bound on how long negotiation may WAIT.  Default ON — it is a feature,
+// not a tuning knob.  The gate exists so a build can prove the negotiator
+// is byte-identical without it, and so a minimal embedding can drop it.
+// With 0 the API is not declared at all, so a caller that expects a budget
+// gets a compile error rather than a silent no-op.
 #ifndef KAME_STM_WAIT_BUDGET
 #define KAME_STM_WAIT_BUDGET 1
 #endif
@@ -435,12 +395,15 @@
 #define KAME_STM_CLAIM_ALL_RETRIES 64
 #endif
 
-
-
+// 1: per-thread counters of what the negotiation does.  For measurements;
+// \sa detail::NegDiag and neg_diag_snapshot().
 #ifndef KAME_STM_NEG_DIAG
 #define KAME_STM_NEG_DIAG 0
 #endif
 
+// Age from which a NORMAL or HIGHEST Tx may claim the global privilege slot
+// (KAME_PER_LINKAGE_PRIVILEGE=0 only); `min_privilege_age_us` has those of the
+// other priorities.
 #ifndef KAME_STM_PRIV_AGE_NORMAL_US
 #  if defined(_WIN32) || defined(WINDOWS) || defined(__WIN32__)
 #    define KAME_STM_PRIV_AGE_NORMAL_US 10'000   // 10 ms — Windows scheduler quantum
@@ -450,12 +413,12 @@
 #endif
 
 // Maximum extra time a LOW-priority (LOWEST / UI_DEFERRABLE /
-// SCRIPTING) privilege holder may keep the slot beyond its initial
+// SCRIPTING) privilege holder may keep the privilege beyond its initial
 // claim threshold.  Once that holder's
-// `tx_age > min_privilege_age_us(SCRIPTING) + PRIV_MAX_HOLD_US`,
-// the slot is treated as if empty: subsequent
-// `try_register_privileged_tidstamp` calls let any thread meeting its
-// own claim_floor take over.
+// `tx_age > min_privilege_age_us(SCRIPTING) + KAME_STM_PRIV_MAX_HOLD_US`,
+// its stamp does not count as privilege any more: peers stop yielding to it
+// (`fair_mode_blocks_me`) and the holder itself stops relying on it
+// (`i_am_privileged_now`).
 //
 // **NORMAL / HIGHEST holders are immune** — they are measurement /
 // driver critical and must never be disrupted.  The stamp carries
@@ -500,13 +463,13 @@
 #endif
 
 
-// Floor for the live-contender estimate used in negotiate_internal's
-// √C lottery: C_obs = max(C, KAME_STM_C_OBS_MIN).
+// Floor for the live-contender estimate used in `_negotiate_internal`:
+// C_obs = max(C, KAME_STM_C_OBS_MIN).
 #ifndef KAME_STM_C_OBS_MIN
 #define KAME_STM_C_OBS_MIN 2
 #endif
 
-// Legacy √C wake-broadcast lottery in negotiate_internal.  Superseded
+// Legacy wake-broadcast lottery in `_negotiate_internal`.  Superseded
 // by the per-Linkage spin-for-same-kind path; default 1 (= disabled).
 // Set to 0 only for A/B regression.
 #ifndef KAME_STM_DISABLE_LOTTERY
@@ -587,23 +550,8 @@
 // --- Spin-for-same-kind / peer-progress path ------------------------
 
 // Hard cap on per-call spin time in µs.  The actual budget is
-// min(flip_period_us_ema * KAME_SPIN_BUDGET_PCT / 100, KAME_SPIN_MAX_US).
-//
-// History: the generic peer-progress spin (waits for ANY change to
-// m_transaction_started_time, regardless of peer kind) was previously
-// considered structurally bad at high N (spinners delay the holder).
-// Earlier sweeps with PCT=100 (1 period budget) and MAX=100 confirmed
-// this — all polled / blind variants lost at high N on ARM64 / ARM64.
-//
-// The KAME_SPIN_BUDGET_PCT (period multiplier) and
-// KAME_THRASHING_C_MULT (over-thrashing guard) knobs added 2026-05
-// reshape the trade-off.  With a wide budget (PCT=600, ~6 periods)
-// AND thrashing-skip on a too-short period (period < sig_C * 2),
-// the spin path actually beats CV-sleep on both x86 4-core and ARM64.
-//
-// MAX=1000 (vs the old 100) accommodates the wider PCT — the cap now
-// only kicks in for Linkages with > ~1.6 ms observed period, which is
-// effectively never in steady-state contention.
+// min(observed flip period * KAME_SPIN_BUDGET_PCT / 100, KAME_SPIN_MAX_US).
+// Keep it short: many spinners delay the thread that they wait for.
 #ifndef KAME_SPIN_MAX_US
 #define KAME_SPIN_MAX_US 50
 #endif
@@ -618,8 +566,7 @@
 
 // Period-multiplier for the spin-budget: spin up to PCT % of the
 // observed flip period before yielding to CV-sleep.  600 % was the
-// cross-platform sweep winner combined with the C_MULT=2 thrashing
-// guard.
+// cross-platform sweep winner.
 #ifndef KAME_SPIN_BUDGET_PCT
 #define KAME_SPIN_BUDGET_PCT 600
 #endif
@@ -645,9 +592,8 @@
 // `_neg_spin_block`.  The arithmetic
 //   fs_period_ns = (2 * KAME_KIND_WINDOW_NS) / total_count
 // stays meaningful at high count (where the µs version underflows to 0).
-// The 6-bit `ro_timestamp` packed into m_recent_ops_state is unchanged —
-// it remains µs-domain (now_us % 64) and is compared against end_us
-// derived from `now_ns() / 1000`.
+// The timestamp packed into m_recent_ops_state has a unit of
+// KAME_KIND_WINDOW_NS / 65536 (about 2 ns).
 #ifndef KAME_KIND_WINDOW_NS
 #define KAME_KIND_WINDOW_NS ((uint64_t)KAME_KIND_WINDOW_US * 1000u)
 #endif
@@ -685,6 +631,7 @@
 //   LOW=5  : WON 10.4 % TIMEOUT 24.6 % commits=739 k  ← 5σ pick
 //   LOW=6  : WON  8.5 % TIMEOUT 16.2 % commits=858 k
 //   LOW=8+ : attempts=0
+// The value below is nevertheless 3: sweep it if you enable the gate.
 #ifndef KAME_KIND_COUNT_THRESHOLD
 #define KAME_KIND_COUNT_THRESHOLD 3
 #endif
@@ -707,9 +654,9 @@
 //
 //   effective_high = KAME_KIND_COUNT_HIGH >> tighten
 //
-// At tighten = log2(HIGH / LOW), the band collapses to [LOW, LOW] —
-// only an exact-count match fires; beyond, the gate is effectively
-// closed.  Reset to 0 on any CAS success.
+// where the first fail does not count yet (tighten here is the counter
+// minus 1).  The band never gets narrower than [LOW, LOW].  Reset to 0 on
+// any CAS success.
 #ifndef KAME_GATE_RETURN_MAX_TIGHTEN
 #define KAME_GATE_RETURN_MAX_TIGHTEN 4
 #endif

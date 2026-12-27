@@ -26,12 +26,12 @@
 // Out-of-class template member definitions for:
 //   * Node<XN>::NegotiationCounter (fair-mode escape, livelock probe,
 //     CV-based sleep/notify slots, priority_probe_info).
-//   * Node<XN>::Linkage::negotiate_after_retry_pause()
-//   * Node<XN>::Linkage::negotiate_internal()       (the big one,
-//     including this branch's spin-for-same-kind shortcut).
+//   * ScopedNegotiateLinkage<XN>::_negotiate(),
+//     _negotiate_after_retry_pause(), _neg_apply_lease(),
+//     _neg_spin_block() and _negotiate_internal()   (the big one).
 // Plus the production-side `effective_runners`/`effective_min_runners`/
 // `effective_max_runners` helpers and the KAME_ADAPT_INSTRUMENT
-// diagnostic thread_local counters used by negotiate_internal.
+// diagnostic thread_local counters used by _negotiate_internal.
 //
 // Class bodies / declarations live in transaction.h.  Tuning macros
 // live in transaction_definitions.h.  Surrounding negotiation-layer
@@ -144,7 +144,7 @@ bool Node<XN>::NegotiationCounter::try_register_privileged_tidstamp(
     int64_t tx_age_us = (int64_t)diff_us_packed(now_us, tidstamp);
     // CAS-loop: claim the slot if empty, OR preempt the current holder
     // using age-ordered preemption (challenger must be older than holder
-    // by ≥ PRIV_PREEMPT_WINDOW_US). This serialises privilege by age
+    // by ≥ KAME_STM_PRIV_PREEMPT_WINDOW_US). This serialises privilege by age
     // while suppressing rapid cycling between contemporaneous threads.
     //
     // For the initial claim (empty slot), the age threshold is scaled
@@ -175,12 +175,12 @@ bool Node<XN>::NegotiationCounter::try_register_privileged_tidstamp(
             (expected != (cnt_t)0) && stamp_is_expired_lowprio(expected);
         if (expected != (cnt_t)0 && !holder_expired) {
             // Live holder. Preempt only if the challenger (us) is older
-            // than the holder by at least PRIV_PREEMPT_WINDOW_US.
+            // than the holder by at least KAME_STM_PRIV_PREEMPT_WINDOW_US.
             // Age-ordered preemption: older transactions take priority,
             // but a small window prevents rapid cycling between threads
-            // of similar age. This replaces the old hard-expiry approach
-            // (PRIV_EXPIRE_US) which was unresponsive (50 ms) and could
-            // not distinguish OS-preempted holders from merely slow ones.
+            // of similar age. This replaces the old hard expiry after
+            // 50 ms, which was unresponsive and could not distinguish
+            // OS-preempted holders from merely slow ones.
             int64_t holder_tx_age = (int64_t)diff_us_packed(now_us, expected);
             if (tx_age_us < holder_tx_age + (int64_t)KAME_STM_PRIV_PREEMPT_WINDOW_US)
                 return false;  // holder is at least as old; don't preempt
@@ -213,7 +213,7 @@ bool Node<XN>::NegotiationCounter::i_am_privileged_now(
         const Linkage *link) noexcept {
     // Expiration check delegated to `stamp_is_expired_lowprio`: a
     // LOW-priority priv stamp older than `min_privilege_age_us(SCRIPTING)
-    // + PRIV_MAX_HOLD_US` is considered expired (holder lost privilege by
+    // + KAME_STM_PRIV_MAX_HOLD_US` is considered expired (holder lost privilege by
     // timeout).  NORMAL / HIGHEST priv never expires — deliberately (user
     // ruling, reaffirmed 2026-07-30): their privilege is the COMPLETION
     // guarantee.  The revocable tiers get the starvation timeout as their
@@ -233,13 +233,10 @@ bool Node<XN>::NegotiationCounter::i_am_privileged_now(
     // the else branch below.  (Fix 2026-05-20: was `strip_kind`.)
     if(link == nullptr) return false;
     cnt_t slot = link->m_transaction_started_time.load(std::memory_order_relaxed);
-    // Rule 0d, self side — the mirror of the peer test in
-    // `fair_mode_blocks_me`, same two words, `==` instead of `!=`.  It has to
-    // be here or the rule is all cost and no benefit: peers defer while the
-    // holder still takes the weak-acquire / ADAPTIVE-threshold path built for
-    // a CAS that is no longer contended.  Note this widens the CAS-fail-twice
-    // assertion in `_on_cas_fail` to cover Rule 0d, which is what we want —
-    // if it fires, peers are racing a tag they were supposed to defer to.
+    // A HIGHEST tag is Reserved, too, so its holder counts as privileged
+    // here: it takes the strong acquire and CAS, and the CAS-fail-twice
+    // assertion in `_on_cas_fail` covers it.  If that fires, peers are racing
+    // a tag they were supposed to defer to.
     if( !is_priv_stamp(slot)) return false;
     if(stamp_tid(slot) != stamp_tid(my_tidstamp)) return false;
     // Expiration: stale priv stamp from a stuck Tx no longer grants
@@ -316,7 +313,7 @@ bool Node<XN>::NegotiationCounter::fair_mode_blocks_me(
     // above for the nested-Tx self-deadlock rationale).
     if(link == nullptr) return false;
     cnt_t slot = link->m_transaction_started_time.load(std::memory_order_relaxed);
-    // (Rule 0d lived here: a validated HIGHEST BUNDLE/UNBUNDLE tag deferring
+    // (A "Rule 0d" lived here: a validated HIGHEST BUNDLE/UNBUNDLE tag deferring
     // lower tiers, behind KAME_STM_HIGHEST_BUNDLE_BLOCK, default OFF.  Removed
     // as UNREACHABLE.  It required `is_bundling_kind(slot)`, i.e. kind BUNDLE
     // or UNBUNDLE, together with `stamp_is_highest(slot)` -- and since a
@@ -431,8 +428,8 @@ struct NegDiag {
     //! The two INNER CAS loops, which nothing else counts.  `attempts` as a
     //! harness measures it is `iterate_commit` re-running the caller's lambda
     //! — the OUTERMOST loop.  Inside one such attempt, commit() and bundle()
-    //! each spin their own `for(int retry = 0;; ++retry)` (transaction_impl.h
-    //! :2928 and :2571) which retry a CAS without restarting the transaction,
+    //! each spin their own `for(int retry = 0;; ++retry)`,
+    //! which retry a CAS without restarting the transaction,
     //! so a commit can be expensive with `attempts` at 2.  That is exactly the
     //! gap the 2026-08 tail investigation ran into: 8,496 slow commits averaged
     //! 2.1 attempts and 100 % of their time was unaccounted for by every field
@@ -440,8 +437,8 @@ struct NegDiag {
     std::uint64_t commit_cas_retries;
     std::uint64_t bundle_cas_retries;
     //! And the third, which is the one on the hot path nobody had looked at:
-    //! Node<XN>::snapshot()'s own `for(int retry = 0;; ++retry)`
-    //! (transaction_impl.h:2212).  Transaction construction takes a snapshot,
+    //! Node<XN>::snapshot()'s own `for(int retry = 0;; ++retry)`.
+    //! Transaction construction takes a snapshot,
     //! iterate_commit rebuilds the Transaction every attempt, and a
     //! multi-nodal snapshot bundles the subtree to get a consistent view — so
     //! this loop can call bundle()/unbundle() repeatedly while bundle itself
@@ -495,7 +492,9 @@ struct NegDiag {
     //! can lose a linkage at most TWICE — once on the retry==0 fast path,
     //! which CASes with no tag planted, and once in the race between that
     //! CAS failing and the scope dtor planting the tag — after which Rule 0c
-    //! forbids any lower-priority overwrite.  So retries <= 2L.  Printed
+    //! forbids any lower-priority overwrite.  So retries <= 2L.  (Long runs
+    //! exceed even 3L: a rebuild is not always a lost linkage, see the block
+    //! after Node::snapshot().)  Printed
     //! beside ll_retry_max so the two read against each other in one run,
     //! and KAME_MIX_LEAVES sweeps L directly, which turns the bound into a
     //! SLOPE rather than a single coincidence.
@@ -701,9 +700,9 @@ void Node<XN>::NegotiationCounter::negotiate_sleep(
     int slot = (int)((unsigned)ProcessCounter::id() % NEGOTIATE_SLEEP_SLOTS);
     auto &st = s_sleep_slots[slot];
     // Snapshot the kind this thread is about to commit; the notifier
-    // reads this field (lock-free) to bias wake-up toward the same kind
-    // as the linkage's most recent commit (see `notify_n_contenders`
-    // preferred_kind argument).
+    // reads this field (lock-free) to bias wake-up toward the kind that
+    // it is about to commit itself (see the `preferred_kind` argument of
+    // `notify_n_contenders`).
     const uint8_t my_kind = (uint8_t)*detail::s_current_op_kind & 0x3u;
     // Read the cell generation BEFORE publishing op_kind/stamp.  A
     // wake_one() racing in after this read advances the generation, so
@@ -751,7 +750,8 @@ template <class XN>
 void Node<XN>::NegotiationCounter::notify_n_contenders(
     const TidBitset &tid_bitset, int n, uint8_t preferred_kind) noexcept
 {
-    // Fair-mode escape: if a privileged TID is registered, wake its
+    // Fair-mode escape: if a privileged TID is registered
+    // (KAME_PER_LINKAGE_PRIVILEGE=0 only), wake its
     // sleep slot first so the stuck oldest Tx gets a chance to retry
     // ahead of the rest of the bitset.
     uint16_t priv_tid = stamp_tid(
@@ -920,7 +920,7 @@ void Node<XN>::NegotiationCounter::add_priv_count_slot() noexcept {
 // Tx has tagged this Linkage; otherwise calls `_negotiate_internal()`.
 // The relaxed load on m_transaction_started_time is the same one
 // `_negotiate_internal` would do first, so the collision path pays no
-// extra.  `is_active_stamp(s)` is just `s != 0` — release zero-stores
+// extra.  `is_active_stamp(s)` is just `s != 0` — release clears
 // the slot, so any non-zero word means "tagged".
 template <class XN>
 void
@@ -939,8 +939,8 @@ ScopedNegotiateLinkage<XN>::_negotiate() noexcept {
 }
 
 // Unified retry-loop backoff: always call retry_pause + negotiate.
-// retry==0 → fast-path return UNLESS another Tx currently holds the
-// fair-mode privileged slot. The yield is part of the livelock-free
+// retry==0 → fast-path return UNLESS another Tx currently holds
+// fair-mode privilege on this Linkage. The yield is part of the livelock-free
 // guarantee: when a stuck Tx claims privilege, all other Txs must
 // release their CAS pressure so the privileged commit can succeed.
 // retry>0 always runs retry_pause + negotiate.
@@ -997,13 +997,15 @@ XThreadLocal<uint32_t, STagAdaptSkipPer1k> s_adapt_skip_per1k;  // skip_hits/cal
 // schedule, writing back via `storePriority` when the delta crosses
 // the quantum (KAME_LEASE_QWRITE_US).
 //
-// Then, when our TID matches the recorded committer and our Tx age
-// is below `ps.lease_us`, fires the owner-skip → caller returns
-// early.  This is the soft "this thread just committed; let it chain
-// a follow-up" fairness gate.
+// Then, when our TID matches the recorded committer and less than
+// `ps.lease_us` has passed since `ps.start_us`, fires the owner-skip
+// → caller returns early.  This is the soft "this thread just
+// committed; let it chain a follow-up" fairness gate.  It is suppressed
+// when the competing Tx is older than KAME_DT2_FAIRNESS_US, and when
+// KAME_STM_MIN_RUNNERS threads or more are running.
 //
-// LOWEST / UI_DEFERRABLE skip the whole block (priority-tag CAS,
-// lease tracking, fairness gate, owner-skip).  When
+// LOWEST / UI_DEFERRABLE / SCRIPTING skip the whole block
+// (lease tracking, fairness gate, owner-skip).  When
 // KAME_PRIORITY_LEASE is not defined, the helper is a no-op
 // (returns false).
 //=============================================================================
@@ -1045,8 +1047,8 @@ ScopedNegotiateLinkage<XN>::_neg_apply_lease(
     // Adaptive lease tracking (per-Linkage). Drift the lease_us field
     // and write back via storePriority; relaxed races benignly because
     // any value in [MIN,MAX] is a valid lease. Only touch the atomic
-    // if the value actually changes. Schedule constants live at file
-    // top (KAME_LEASE_*).
+    // if the value actually changes. Schedule constants (KAME_LEASE_*)
+    // live in transaction_definitions.h.
     static constexpr uint16_t LEASE_US_MIN =
         (uint16_t)(KAME_LEASE_US_MIN ? KAME_LEASE_US_MIN : 1);
     static constexpr uint16_t LEASE_US_MAX =
@@ -1374,38 +1376,42 @@ ScopedNegotiateLinkage<XN>::_neg_spin_block(int C_obs) noexcept {
 #endif // KAME_ENABLE_SPIN_BAND_GATE
 
 //=============================================================================
-// negotiate_internal() — priority-based backoff for collision avoidance
+// _negotiate_internal() — priority-based backoff for collision avoidance
 //
-// Purpose: when two transactions contend on the same Linkage, impose a
-//   proportional wait on the lower-priority (or younger) transaction so
-//   that the older/higher-priority one can finish first, preventing live-lock.
+// Purpose: when two transactions contend on the same Linkage, make the
+//   younger one wait, so that the older one can finish first; this prevents
+//   live-lock.
 //
-// Priority/proportional semantics (unchanged):
-//   - dt  = (this thread's start time) − (contending thread's start time)
-//   - dt2 = (wall-clock now) − (contending thread's start time)
-//   - mult_wait * 2 * dt < dt2 → contender has run long enough; proceed anyway
-//   - HIGHEST bypasses; LOWEST never escapes early
-//   - Nominal sleep = max(dt2/10000, prev_ms + 1) [ms], capped at 5 s
+// First, the livelock probe: a Tx that owns the slots of all Linkages it has
+//   tagged and still keeps retrying takes privilege (Reserved stamps).
 //
-// Adaptive jitter (Anderson 1990; Herlihy & Shavit 2008 ch.7;
-//   Bianchi 2000 IEEE 802.11 √N damping; Brooker AWS 2015 decorrelated):
-//   The sleep is drawn uniformly from [ms/√C, ms*√C] (capped at 5 s), where
-//   C = popcount(tid_bitset) = number of distinct committer ProcessCounter::id
-//   values observed at all linkages touched by the current transaction so far.
-//     C=1  → √C=1  → no jitter  (sleep = ms)
-//     C=4  → √C=2  → range [ms/2, 2*ms]
-//     C=16 → √C=4  → range [ms/4, 4*ms]
-//     C=128→ √C=11 → range [ms/11, 11*ms]
-//   C=1 (no observed contention) stays deterministic to avoid range inflation
-//   in low-contention paths; C>1 fans out proportionally to live contenders
-//   to break lock-step retry cycles (the livelock root cause on strong-memory
-//   x86, Darwin x86_64, >=32 threads).
+// Then the loop.  The caller goes on, to retry its CAS,
+//   - when the slot is empty, or its stamp was ours or a younger one's
+//     (dt <= 0) at entry; once the nominal sleep has reached 30 ms, or if
+//     we have privilege, also when that is so now;
+//   - when it was itself the last to commit here, and its lease has not run
+//     out (_neg_apply_lease), or when it has met only one committer (C == 1);
+//   - when it has waited long enough: mult_wait * dt < dt2 (the gate; with
+//     jitter, and capped by KAME_STM_MAX_RUNNERS), where
+//       dt  = (our start time) − (start time of the stamp seen at entry)
+//       dt2 = (now) − (start time of the stamp now on the slot).
+//     Not for LOWEST;
+//   - when its wait budget is spent.
+//   While an older peer has privilege on the Linkage, only the first of these
+//   lets it go on.  HIGHEST never sleeps; it spins behind an older
+//   HIGHEST only.
 //
-// Bitset ownership:
-//   The caller passes a reference to its per-transaction bitset
-//   (Transaction::m_tid_bitset; stack-local for Snapshot-only paths). This
-//   avoids TLS and makes nested transactions observe their own scope
-//   naturally. No CAS or peek of the linkage is performed inside the loop.
+//   In each round that does not end so, the thread sleeps for a nominal
+//   max(dt2 * mult_wait / 10000, previous + 1) [ms], capped at 5 s, in chunks
+//   of 1 or 2 ms chosen at random, so that threads do not wake in step (the
+//   livelock root cause on strong-memory x86, Darwin x86_64, >=32 threads).
+//   With one or two threads running, the first rounds only pause or yield.
+//
+// C (`sig_C`) = popcount(tid_bitset) = number of distinct committer
+//   ProcessCounter::id values observed at all linkages touched by the current
+//   transaction so far.  The bitset is the per-transaction
+//   Snapshot::m_tid_bitset, which avoids TLS and makes nested transactions
+//   observe their own scope naturally.
 //=============================================================================
 template <class XN>
 void
@@ -1511,7 +1517,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
     // `tx_` label is kept for log-format continuity.
     // m_started_time is a tid+kind+us-packed stamp; diff_us_packed
     // extracts the µs component and applies modular subtraction
-    // (wrap-safe at US_BITS = 46).
+    // (wrap-safe, see STAMP_US_BITS).
     int64_t _ll_age_us =
         (int64_t)NegotiationCounter::diff_us_packed(now_us_entry, started_time);
     // Age threshold removed: claim eligibility now depends on
@@ -1552,17 +1558,16 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
             snap.m_registered_privileged = false;
             NegotiationCounter::release_priv_count_slot();
         }
-        // `entry_pr` was read once at function entry; the probe maps it
-        // to retry-threshold / label internally.
+        // `entry_pr` was read once at function entry; the probe only
+        // prints it.
         bool _ll_saw = NegotiationCounter::livelock_probe_tx_tick(
             static_cast<const void*>(self),
             snap.m_tx_retry_count,
             self->m_tx_commit_count.load(std::memory_order_relaxed),
             _ll_owned, _ll_total, sig_C, _ll_age_us,
             entry_pr);
-        // Fair-mode escape: when verdict=LIVELOCK fires for this Tx
-        // and the Tx has aged past the per-priority floor (see
-        // NegotiationCounter::min_privilege_age_us), claim privilege.
+        // Fair-mode escape: when verdict=LIVELOCK fires for this Tx,
+        // claim privilege.
         //
         // Per-Linkage mode (KAME_PER_LINKAGE_PRIVILEGE=1, default):
         //   walk our `m_tagged_linkages` and CAS the kind field of
@@ -1577,7 +1582,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         //   is needed.
         //
         // Global mode (=0):
-        //   CAS-claim the singleton `s_privileged_tidstamp`.  Peers
+        //   CAS-claim the singleton `s_privileged_tidstamp`, if the Tx has
+        //   aged past the per-priority floor `min_privilege_age_us`.  Peers
         //   detect privilege globally via the old code path.
         if (_ll_saw && !snap.m_registered_privileged) {
 #if defined(KAME_ADAPT_INSTRUMENT) && KAME_ADAPT_INSTRUMENT
@@ -1647,7 +1653,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
 
     // Always-on adaptive path: the V0 (legacy) path and the V0↔ADAPTIVE
     // mode switch were removed in favour of the orthogonal fair-mode
-    // escape (s_privileged_tidstamp). See top of detail:: in this file.
+    // escape. See "Fair-mode escape" in transaction_impl.h.
   { // adaptive-path scope
     // One atomic load of the packed (tid | lease_us | start_us) tuple.
     auto ps = self->loadPriority();
@@ -1668,10 +1674,10 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
        == NegotiationCounter::stamp_tid(started_time))
         return;
 #endif
-    // LOWEST and UI_DEFERRABLE explicitly tolerate yielding, so the
-    // helper internally skips the lease/owner-skip block for those
+    // LOWEST, UI_DEFERRABLE and SCRIPTING explicitly tolerate yielding,
+    // so the helper internally skips the lease/owner-skip block for those
     // priorities.  Returns true iff the owner-skip fired (we hold the
-    // soft lease and our age < lease_us) — caller returns early.
+    // soft lease, and it has not run out) — caller returns early.
     //
     // GATED on fair_mode_blocks_me, for the same reason and by the same
     // rule as the budget-expired break below (2026-07-31): "privilege is
@@ -1714,7 +1720,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
 
     // Live-contention estimate. sig_C is the popcount taken at function
     // entry; tid_bitset accumulates across retries within this Tx, but
-    // not within a single negotiate_internal call — re-popcount inside
+    // not within a single _negotiate_internal call — re-popcount inside
     // the loop would yield the same value, so we reuse sig_C.
     //
     // Floor at KAME_STM_C_OBS_MIN (default 2): with C_obs=1 the
@@ -1932,8 +1938,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
             Node<XN>::NegotiationCounter::now_us(),
             transaction_started_time);
 
-        // Fair-mode escape: when some other thread holds the privileged-
-        // TID slot, suppress the jittered gate and the √C lottery so the
+        // Fair-mode escape: when some other thread holds privilege on this
+        // Linkage, suppress the jittered gate and the lottery so the
         // privileged Tx alone gets to commit. Strict Greedy CM (older
         // started_time wins → I sleep below) is the only mechanism left
         // to allocate priority while fair-mode is active.
@@ -2049,7 +2055,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
             uint32_t r_j = (s_backoff_seed >> 16) & 0xFFFFu;
             uint32_t r_l =  s_backoff_seed        & 0xFFFFu;
             // (a) Jittered gate: break early when the waiting time justifies it.
-            //     LHS = mult_wait * 2 * dt * J, RHS = dt2.  J ∈ [1-R/100, 1+R/100]
+            //     LHS = mult_wait * GATE_MULT * dt * J, RHS = dt2.  J ∈ [1-R/100, 1+R/100]
             //     with R = KAME_STM_JITTER_RANGE.  Fixed-point: multiply both sides
             //     by 65536; J encoded as (LO + r_j / DIV) where LO = (100-R)*65536/100.
             enum {
@@ -2071,11 +2077,12 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
                 const int max_r = effective_max_runners(C_obs);
                 if(NegotiationCounter::numThreadsRunning((unsigned)max_r) < (unsigned)max_r)
 #endif
-                    break; // gate: earned priority — always proceeds, never capped
+                    break; // gate: has waited long enough
             }
     // KAME_STM_DISABLE_LOTTERY lives in transaction_definitions.h.
 #if !KAME_STM_DISABLE_LOTTERY
-            // (b) C fairness lottery: LOTTERY_MULT*C threads bypass per iteration.
+            // (b) C fairness lottery: a thread goes on with probability
+            //     LOTTERY_MULT / C_obs per iteration.
             //     Prevents all threads from being stuck in the gate simultaneously.
 #if KAME_STM_MIN_RUNNERS != 0
             const int min_r_lot = effective_min_runners(C_obs);
@@ -2171,8 +2178,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
 
 #if defined(KAME_ADAPT_INSTRUMENT) && KAME_ADAPT_INSTRUMENT
         // ====== PRIV-HOLDER-YIELDING DIAGNOSTIC (opt-in) ======
-        // Per user: "プリビレッジは譲り合い不要なはずなので、譲り合い
-        // 必要な時点でバグ".  If we are a priv holder about to either
+        // Per user: privilege should never have to give way, so if it does,
+        // that is a bug.  If we are a priv holder about to either
         // fair-spin or CV-sleep, that violates the design invariant —
         // dump the slot state so we can identify the owner of the
         // Reserved tag blocking us.
@@ -2268,10 +2275,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         // `fair_mode_blocks_me` (one relaxed atomic load on x86 —
         // plain `mov`, acquire ≠ cmpxchg).
         //
-        // No iteration bound: an unbounded spin that never
-        // terminates means a programming error (peer privilege held
-        // forever) — the lack of a fallback exposes such bugs
-        // rather than masking them under a timeout.
+        // The spin is bounded by KAME_STM_FAIR_SPIN_MAX_US, below.
         //
         // Note: `m_snap->m_registered_privileged` may be true here.
         // Unrelated Linkages can be claimed by us independently, so
@@ -2294,8 +2298,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
                 // the OS scheduler has a chance to run any preempted
                 // privilege holder / other progress-maker.
                 //
-                // Bounded: previously unbounded ("expose programming
-                // error if peer priv held forever").  Diagnosis
+                // Bounded: it was unbounded once, to expose a peer
+                // privilege held forever.  Diagnosis
                 // showed real cycles where peer-priv stays Reserved
                 // because the holder is itself CV-sleeping waiting
                 // on us — the spin would run forever.  Cap at
@@ -2376,10 +2380,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
             NC::release_priv_count_slot();
         }
         // Low-contention shortcut: at numThreadsRunning() ≤ 2 the
-        // privileged-TID escape cannot fire (age-spread between
-        // 2 contenders stays µs-scale, well below
-        // min_privilege_age_us), so the standard 1 ms CV sleep
-        // chunk becomes the throughput ceiling. Replace it with
+        // standard 1 ms CV sleep
+        // chunk would be the throughput ceiling. Replace it with
         // std::this_thread::yield() so Greedy CM (older Tx wins)
         // drives a tight CAS-retry alternation. Yield (not bare
         // break) is essential — bare break leaves the same thread
@@ -2550,11 +2552,11 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
 #endif
             typename NegotiationCounter::ReleaseOneCount onedown;
 #if KAME_STM_MIN_RUNNERS != 0
-            // Sleep in 1 ms chunks so the MIN_RUNNERS check fires after this
-            // thread has registered in s_negotiate_sleepers (i.e. is visible
-            // as a sleeper). Each chunk is interruptible by
-            // notify_n_contenders, so effective latency is well below 1 ms
-            // once a lottery winner fires.
+            // Sleep in chunks of 1 or 2 ms, so that the MIN_RUNNERS check is
+            // repeated, and only after this thread has given up its running
+            // slot (ReleaseOneCount above), i.e. does not count itself. Each
+            // chunk is interruptible by notify_n_contenders, so effective
+            // latency is well below 1 ms once somebody wakes us.
             const int min_r = effective_min_runners(C_obs);
             auto t_end = Node<XN>::NegotiationCounter::now_us()
                          + (int64_t)ms_actual * 1000;
@@ -2586,9 +2588,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
                 //                     they can preempt our Reserved via
                 //                     the matching tag_as_contender
                 //                     window — see Snapshot::tag_as_contender).
-                // Budget = 1 keeps the per-chunk overhead bounded (one
-                // 512-slot try-lock scan).  Independent of MIN_RUNNERS
-                // per user: "olderは、MIN_RUNNERSの設定によらず起こす".
+                // Independent of MIN_RUNNERS
+                // (per user): the older is woken whatever that is set to.
                 bool _wake_older = true;
                 if(snap.m_registered_privileged) {
                     int64_t _my_age_us = (int64_t)NegotiationCounter::diff_us(
@@ -2620,8 +2621,8 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
                     //     Reserved indefinitely and block everyone).
                     //   - `ms >= 30`: non-priv threads only escape
                     //     after a substantial wait has accumulated.
-                    //     Low-contention systems rarely hit this; high-contention systems
-                    //     (CAS-storm prone) reaches it during
+                    //     Low-contention systems rarely hit this; high-contention
+                    //     systems (CAS-storm prone) reach it during
                     //     mutual-wait cycles.  Threshold chosen so M2
                     //     fast path (ms ≤ a few ms) is unaffected.
                     if((snap.m_registered_privileged || ms >= 30)

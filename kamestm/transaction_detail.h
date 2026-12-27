@@ -108,30 +108,22 @@ struct ScopedLookupMemoInvalidate;
 
 //! Per-Tx priority, consumed by the negotiator.
 //!
-//! **What this actually does in a default build**, which is less than the five
-//! levels suggest.  The description below used to promise a graduated ladder of
-//! per-priority age thresholds; that ladder only operates when
-//! `KAME_PER_LINKAGE_PRIVILEGE=0` (the non-default global-privilege mode).  In
-//! the default per-Linkage mode the privilege claim opens with a literal
-//! `(void)entry_pr;` and the livelock verdict uses
-//! `clamp(sig_C*2, 3, hardware_concurrency())` — contention, not priority — so
-//! priority does not decide *when* privilege becomes claimable at all.
+//! In a default build this does less than the five levels suggest.  Priority
+//! does not decide *when* a transaction can take privilege: the livelock
+//! verdict uses `clamp(sig_C*2, 3, hardware_concurrency())` — contention, not
+//! priority.  The ages in `min_privilege_age_us()`, one for each priority,
+//! operate only when `KAME_PER_LINKAGE_PRIVILEGE=0`, the non-default
+//! global-privilege mode.
 //!
 //! What it does decide:
 //!
-//!   HIGHEST        — skips negotiation entirely: `if(entry_pr ==
-//!                    Priority::HIGHEST) break;` is the first statement of the
-//!                    round loop, so the thread never spins and never sleeps.
-//!                    Since 2026-08-12 it also DOES buy deference: a HIGHEST
-//!                    tag is planted as a Reserved (privilege) stamp, from the
-//!                    first pass rather than after the livelock probe reaches
-//!                    a verdict, so peers meet privilege on every Linkage it
-//!                    has touched and yield on the ordinary fair-mode path.
-//!                    (The note that used to sit here said the opposite --
-//!                    "buys no deference ... privilege is granted
-//!                    priority-blind" -- which was true when privilege was
-//!                    probe-gated.)  Between two HIGHESTs the loser defers by
-//!                    spinning, never parking, per the tier contract.
+//!   HIGHEST        — never sleeps in the negotiation, and does not wait for a
+//!                    lower priority.  Behind an older HIGHEST that has
+//!                    privilege it spins.  Its tags are Reserved (privilege)
+//!                    stamps from the first pass on, not only after a verdict
+//!                    of the livelock probe, so peers meet privilege on every
+//!                    Linkage it has touched and yield on the ordinary
+//!                    fair-mode path.
 //!                    Deliberately not exposed to Python.
 //!   LOWEST,        — the "low set".  `now_us_tagged()` folds a lowprio bit
 //!   UI_DEFERRABLE,   into their stamps, which makes a privilege stamp they hold
@@ -149,17 +141,13 @@ struct ScopedLookupMemoInvalidate;
 //! (MCP / AI agents, Python or Ruby via the IPython kernel, future ZMQ
 //! handlers) — the last being a one-way trapdoor once set, so a script cannot
 //! elevate itself.
-//!
-//! (The old text also gave SCRIPTING a "1-second threshold".  The value is
-//! `min_privilege_age_us(Priority::SCRIPTING) == 1'000` µs = 1 ms — the doc was
-//! out by a factor of 1000, and it described a path that the default build does
-//! not take.)
 enum class Priority {NORMAL = 0, LOWEST, UI_DEFERRABLE, HIGHEST, SCRIPTING};
 DECLSPEC_KAME void setCurrentPriorityMode(Priority pr);
 DECLSPEC_KAME Priority getCurrentPriorityMode();
 
-//! Thrown by `iterate_commit*` when a transaction at a priority whose privilege
-//! can be revoked (LOWEST / UI_DEFERRABLE / SCRIPTING) has been retrying for
+//! Thrown by the handler `throwStarvationTimeout()`, if installed, out of
+//! `iterate_commit*` or a Snapshot at a priority whose privilege can be
+//! revoked (LOWEST / UI_DEFERRABLE / SCRIPTING) that has been retrying for
 //! longer than `KAME_STM_LOWPRIO_STARVE_MS`.
 //!
 //! Derives from `std::runtime_error` rather than KAME's XKameError so kamestm
@@ -403,12 +391,8 @@ namespace detail {
     //! the sole consumer (transaction_priority_mixed_test) reads it.  A
     //! mid-run read undercounts by whatever live threads have not flushed.
     //!
-    //! Rule 0d has no counter on purpose.  It briefly had one, at ~9,500/s
-    //! and only in the ON arm, which put the instrument inside the
-    //! experiment; and it counted spin-loop iterations rather than distinct
-    //! blocks, which it proved by RISING 190k -> 250k per 20 s when it was
-    //! made cheaper.  Build with the knob and read the throughput instead.
-    //! L for the 2L bound on HIGHEST's failures: the largest
+    //! L, the number of Linkages in the check of HIGHEST's rebuilds
+    //! (Node::snapshot()): the largest
     //! `m_tagged_linkages.size()` any single Tx reached.  Sampled in
     //! `drop_tags_n_privilege()`, which runs exactly once per Tx with the tag
     //! list complete -- NOT at livelock-probe ticks, which only fire during
@@ -746,7 +730,7 @@ namespace detail {
 
     //! Sum across all registered threads — early-exits the per-entry
     //! iteration once the partial sum reaches `ceiling`.  Called only
-    //! from `negotiate_internal` (gate / lottery / wake decisions) —
+    //! from `_negotiate_internal` (gate / lottery / wake decisions) —
     //! never on the K=0 disjoint hot path.
     //!
     //! Hot-path callers compare the result against small thresholds
@@ -767,7 +751,7 @@ namespace detail {
 
 // Adaptive-gate / spin-path tuning knobs live in transaction_definitions.h
 // (KAME_GATE_K_FAIL, KAME_GATE_K_SUCC, KAME_GATE_FAIL_WINDOW_US,
-// KAME_NORMAL_LEASE_US, KAME_SPIN_MAX_US, KAME_SPIN_RECENT_FLIP_US).
+// KAME_NORMAL_LEASE_US, KAME_SPIN_MAX_US).
 
 //! Per-call-site adaptive state + diagnostics for ScopedNegotiateLinkage.
 //!
@@ -806,7 +790,7 @@ namespace detail {
 //!                               enough" to risk all-kind gating).
 //!   FORCE_GATE  → FORCE_SLEEP : K_FAIL gate→fails (every caller
 //!                               gates in FORCE_GATE).
-//!   any FORCE   → UNDEFINED   : lease expiry (in negotiate_internal)
+//!   any FORCE   → UNDEFINED   : lease expiry (in _negotiate_internal)
 //!                               or privilege observation.
 //!
 //! Opt-in INSTRUMENT (`-DKAME_ADAPT_INSTRUMENT=1`) now only controls
@@ -863,7 +847,7 @@ public:
 #endif
 
     //! RAII helper: push the active call-site's SiteState pointer onto
-    //! the TLS slot.  The hot path in negotiate_internal / _on_cas_*
+    //! the TLS slot.  The hot path in _negotiate_internal / _on_cas_*
     //! dereferences `current_state()` directly — avoiding a per-call
     //! unordered_map lookup.  Mirrors detail::ScopedOpKind.
     struct Scope {
@@ -883,7 +867,7 @@ public:
     //! TLS accessors — inline wrappers around the `tls_*` members below.
     static std::unordered_map<int, SiteState>& state_map() noexcept;
     static SiteState*& current_state() noexcept;
-    //! Sink for the most recent negotiate_internal() gate-return
+    //! Sink for the most recent _negotiate_internal() gate-return
     //! decision (true if take_gate fired).  Captured at ScopedNeg ctor
     //! into m_was_gate_return for per-scope use by _on_cas_fail /
     //! _on_cas_success.
@@ -1031,12 +1015,17 @@ inline NegSite::AutoMergeStats& NegSite::auto_merge_stats() noexcept {
 
 //! Livelock observation probe (always on).
 //!
-//! Per-thread rolling-window observer for the LIVELOCK verdict that
-//! drives the fair-mode escape in negotiate_internal.  Signal: MY
-//! Transaction-retry rate vs. the LINKAGE's Transaction-commit rate on
-//! a rolling ≥ 10 ms window.  Emits one stderr line per window:
+//! Per-thread observer for the LIVELOCK verdict that drives the fair-mode
+//! escape in `_negotiate_internal`.  The verdict: this Tx still owns the slot
+//! of every Linkage it has tagged, and has retried at least
+//! clamp(sig_C*2, 3, hardware_concurrency()) times.  A tick on another Linkage
+//! than the last one gives none, and only starts a new window.
+//!
+//! If a verdict comes more than 100 ms after the last tick, one line goes to
+//! stderr, with MY Transaction-retry rate and the LINKAGE's Transaction-commit
+//! rate since then:
 //!   [ll-probe] tid=... linkage=... my_tx_retry_rate=N/s
-//!              tx_commit_rate=M/s ratio=X window_ms=T
+//!              tx_commit_rate=M/s ratio=X ... window_ms=T
 //!
 //! Transaction-level, NOT CAS-level: "CAS operations succeed but
 //! iterate_commit keeps invalidating the whole Transaction" is the
@@ -1044,12 +1033,12 @@ inline NegSite::AutoMergeStats& NegSite::auto_merge_stats() noexcept {
 //! Snapshot::m_tx_retry_count, tx_commit from Linkage::m_tx_commit_count
 //! (bumped in finalizeCommitment).
 //!
-//! Fires only at negotiate_internal entry (slow path); gate hits and
+//! Fires only at _negotiate_internal entry (slow path); gate hits and
 //! lottery wins stay zero-cost.  Cost over a probe-less build is one
 //! uint32_t per Snapshot, one uint64_t per Linkage, and two
 //! unconditional `++` statements.
 //!
-//! The verdict tick body (the per-priority retry-threshold logic and
+//! The verdict tick body (the retry threshold and
 //! the stderr emit) is owned by Node<XN>::NegotiationCounter::
 //! livelock_probe_tx_tick — this class only carries the per-thread
 //! window state and the time helper.  Non-template + function-local
@@ -1177,13 +1166,13 @@ static inline int ctz_u64(uint64_t x) noexcept {
 //!
 //! Accumulates distinct ProcessCounter::id values (low 16 bits of the
 //! Linkage's `m_priority_state.tid` field) observed during a
-//! transaction's lifetime; the popcount feeds the √C lottery / jitter
-//! scaling in negotiate_internal and selects which sleep slots
+//! transaction's lifetime; the popcount (sig_C) feeds the retry threshold
+//! of the livelock probe, the lease and the lottery in
+//! `_negotiate_internal`, and the bitset selects which sleep slots
 //! notify_n_contenders wakes.
 //!
 //! TIDs are reduced mod CAPACITY (= 512) before indexing — collisions
-//! are benign (they conservatively under-estimate C, which only widens
-//! the jitter range; correctness is unaffected).  Non-template by
+//! are benign (C is under-estimated; correctness is unaffected).  Non-template by
 //! design: the storage layout is XN-independent and pinning it to a
 //! single type lets `Snapshot::m_tid_bitset` and the
 //! `NegotiationCounter::notify_n_contenders` parameter share a type
