@@ -71,6 +71,7 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/transaction_journal.h
     ${CMAKE_CURRENT_SOURCE_DIR}/xthread.h
     ${CMAKE_CURRENT_SOURCE_DIR}/xtime.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/xwaitcell.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kamestm)
 install(EXPORT kamestmTargets
     NAMESPACE kamestm::
