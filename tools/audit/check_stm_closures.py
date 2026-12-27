@@ -14,7 +14,7 @@ Flagged tokens inside any iterate_commit/_if/_while lambda:
 Check 2 -- pybind11 .def()/py::init() lambdas that enter STM
 negotiation (Snapshot/Transaction construction on a node, commit,
 iterate_commit, trans(), ***node reads, and the calls that commit or
-snapshot inside: insert(child), create<>(), getChild()) must release the
+snapshot inside: insert(), create<>(), getChild()) must release the
 GIL (CLAUDE.md rule #4; fixed exemplar: d5aefdc46). Applied to every file
 that names pybind11 -- the binding helpers in kame/driver/pythondriver.h
 were outside the old directory list, so float(node)/node.set() entered
@@ -130,9 +130,10 @@ STM_ENTRY_RE = re.compile(
     r'\bSnapshot\s+\w+\s*\(\s*\*|\bSnapshot\s*\(\s*\*'
     r'|\bTransaction\s+\w+\s*\(\s*\*|\bTransaction\s*\(\s*\*'
     r'|\.commit(?:OrNext)?\s*\(|\biterate_commit|\btrans\s*\(\s*\*|\*\*\*'
-    # insert(child) commits; insert(tr, child) does not unless it goes online
-    # (a trailing `true`), which is what create<>(tr, ...) does.
-    r'|->insert\s*\(\s*[\w*]+\s*\)|->insert\s*\([^;]*?,\s*true\s*\)'
+    # insert(child) commits.  insert(tr, child) does not, unless it goes online
+    # (create<>(tr, ...)), but its check for cycles takes a Snapshot of a child
+    # that is in use elsewhere.
+    r'|->insert\s*\('
     r'|->create\s*<|->getChild\s*\('
     # createByTypename and a list's release() commit, and run the list's
     # listeners in that commit: a binding calling them with the GIL held

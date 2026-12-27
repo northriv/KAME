@@ -494,7 +494,9 @@ must say so in a comment and accept that it cannot build on a no-DCAS host.
    the GIL is just another "plain mutex" for the rule above (`d5aefdc46`).
    So do calls that commit inside — `createByTypename()`, a list's
    `release()`, `insert(child)` — whose listeners start transactions of their
-   own; and a closure run through `kame_mainthread` is no exemption, since the
+   own; `insert(tr, child)`, whose check for cycles takes a `Snapshot` of a child
+   that is in use elsewhere;
+   and a closure run through `kame_mainthread` is no exemption, since the
    main thread holds the GIL while it runs it (the 2026-11-02 abort: a chart
    made for a new 2D math tool's entry negotiated against a driver thread
    waiting for the GIL in `~PyFunc2DMathTool`).

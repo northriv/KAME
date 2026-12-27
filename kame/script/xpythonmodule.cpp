@@ -239,8 +239,8 @@ KAMEPyBind::export_embedded_module_basic(pybind11::module_& m) {
         .def("insert", [](shared_ptr<XNode> &self, Transaction &tr, shared_ptr<XNode> &child){
             if( !child)
                 throw py::type_error("XNode.insert(): child must not be None.");
-            self->insert(tr, child);
-        })
+            self->insert(tr, child); //its check for cycles may take a Snapshot of the child.
+        }, py::call_guard<py::gil_scoped_release>())
         .def("release", [](shared_ptr<XNode> &self, shared_ptr<XNode> &child){
             if( !child)
                 throw py::type_error("XNode.release(): child must not be None. "
