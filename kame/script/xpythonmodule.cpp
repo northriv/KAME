@@ -799,12 +799,12 @@ public:
     //! \sa XListNodeBase::createByTypename(), XNode::getTypename(), XTypeHolder<>.
     static void exportClass(const std::string &key, pybind11::object cls, const std::string &label) {
         MathToolList::s_types.eraseCreator(key); //erase previous info.
-        MathToolList::s_types.insertCreator(key, [key, cls](const char *name, bool runtime,
+        MathToolList::s_types.insertCreator(key, [key, pcls = sharedPyObject(cls)](const char *name, bool runtime,
             std::reference_wrapper<Transaction> tr,
             const shared_ptr<XScalarEntryList> &entries, const shared_ptr<XDriver> &driver,
             const shared_ptr<XPlot> &plot, const shared_ptr<XNode> &parentList, const std::vector<std::string> &entrynames)->shared_ptr<XNode> {
             pybind11::gil_scoped_acquire guard;
-            pybind11::object obj = cls(name, runtime, ref(tr), entries, driver, plot, parentList, entrynames); //createOrphan in python side.
+            pybind11::object obj = ( *pcls)(name, runtime, ref(tr), entries, driver, plot, parentList, entrynames); //createOrphan in python side.
             auto pytool = dynamic_pointer_cast<XPythonGraphMathTool>
                 (obj.cast<shared_ptr<XNode>>());
             if( !pytool)

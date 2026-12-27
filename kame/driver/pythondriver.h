@@ -76,10 +76,10 @@ public:
     //! \sa XListNodeBase::createByTypename(), XNode::getTypename(), XTypeHolder<>.
     static void exportClass(const std::string &key, pybind11::object cls, const std::string &label) {
         XDriverList::s_types.eraseCreator(key); //erase previous info.
-        XDriverList::s_types.insertCreator(key, [key, cls](const char *name, bool runtime,
+        XDriverList::s_types.insertCreator(key, [key, pcls = sharedPyObject(cls)](const char *name, bool runtime,
             std::reference_wrapper<Transaction> tr, const shared_ptr<XMeasure> &meas)->shared_ptr<XNode> {
             pybind11::gil_scoped_acquire guard;
-            pybind11::object obj = cls(name, runtime, ref(tr), meas); //createOrphan in python side.
+            pybind11::object obj = ( *pcls)(name, runtime, ref(tr), meas); //createOrphan in python side.
 //            auto driver = obj.cast<shared_ptr<XPythonDriver<T>>>(); //casting from python-side class to C++ class fails.
             auto driver = dynamic_pointer_cast<XPythonDriver<T>>(obj.cast<shared_ptr<XNode>>());
             if( !driver)

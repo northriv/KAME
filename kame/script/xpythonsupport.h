@@ -102,6 +102,21 @@ private:
     std::string declare_xnode_downcasters();
 };
 
+//! A Python object that C++ code copies and drops without the GIL, as it does
+//! with what a std::function has captured (XTypeHolder::creator()).  Only the
+//! count of the shared_ptr changes then.  Take the GIL to use the object.
+inline std::shared_ptr<pybind11::object>
+sharedPyObject(pybind11::object obj) {
+    return std::shared_ptr<pybind11::object>(new pybind11::object(std::move(obj)),
+        [](pybind11::object *p) {
+            //The last copy dropped without the GIL, or after the interpreter has
+            //ended, leaves the object alive.  Waiting for the GIL here could
+            //stop a transaction, or exit().
+            if(Py_IsInitialized() && PyGILState_Check())
+                delete p;
+        });
+}
+
 //! Python scripting support, containing a thread running python monitor program.
 //! The monitor program synchronize Ruby threads and XScriptingThread objects.
 //! \sa XScriptingThread
