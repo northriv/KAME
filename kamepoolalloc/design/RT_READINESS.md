@@ -58,9 +58,9 @@ thread's own working set instead of switching reclaim off process-wide:
 - **`munmap`** (§19 large tier): parked on a lock-free pending stack whose
   link lives in the block's own dead meta page — **no allocation on a free
   path**. `kame_pool_rt_pending_bytes()` reports the VA so held.
-- **`kame_pool_rt_drain()`** settles the parked unmaps, clearing its own RT
-  flag for the duration so the releases actually reach the kernel instead of
-  being re-deferred by the gate that queued them.  **`kame_pool_trim()`** also
+- **`kame_pool_rt_drain()`** settles the parked unmaps.  For the duration the
+  calling thread, and no other, defers nothing, so the releases actually reach
+  the kernel instead of being re-deferred by the gate that queued them.  **`kame_pool_trim()`** also
   empties this thread's L1 and the global L2, which is what returns the pages
   a skipped `madvise` kept.  (Up to v1.2.x `rt_drain` did all of it — see
   Result 1b.)

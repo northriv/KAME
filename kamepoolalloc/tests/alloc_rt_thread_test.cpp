@@ -287,6 +287,71 @@ static void test_reserve_beside_users() {
     check(damaged == 0, "no block was damaged");
 }
 
+// --------------------------------------------------------------- 2c'''
+// Until 2026-12-28 rt_drain and trim set the process default to 0 while they
+// ran and stored the old value back.  Two of them at a time left it at 0 for
+// good, and one of them made every other thread unmap in its own free().
+static void test_drain_keeps_the_default() {
+    std::printf("(2c''') rt_drain and trim leave the process default alone\n");
+    const int saved = kame_pool_get_realtime_default();
+
+    int lost = 0;
+    for(int round = 0; round < 20; round++) {
+        kame_pool_set_realtime_default(KAME_RT_DEFER);
+        std::vector<std::thread> ts;
+        for(int k = 0; k < 2; k++)
+            ts.emplace_back([k] {
+                for(int i = 0; i < 5000; i++) {
+                    kame_pool_rt_drain();
+                    if(k && (i % 50 == 0)) kame_pool_trim();
+                }
+            });
+        for(auto &t : ts) t.join();
+        if(kame_pool_get_realtime_default() != KAME_RT_DEFER) lost++;
+    }
+    std::printf("      (lost in %d of 20 rounds)\n", lost);
+    check(lost == 0, "two drains at a time do not lose the default");
+
+    // Each free of this thread is deferred (or over the cap, and counted),
+    // while another thread drains.
+    kame_pool_set_realtime_default(KAME_RT_DEFER);
+    const size_t kHuge = 300u * 1024u * 1024u;   // > LRC_HI: cache bypassed
+    std::atomic<bool> stop{false};
+    std::thread drainer([&] { while( !stop) kame_pool_rt_drain(); });
+    kame_pool_rt_reset_counters();
+    unsigned long long frees = 0;
+    for(int i = 0; i < 2000; i++) {
+        void *p = kame_pool_malloc(kHuge);
+        if( !p) continue;
+        kame_pool_free(p);
+        frees++;
+    }
+    stop = true;
+    drainer.join();
+    const unsigned long long counted =
+        kame_pool_rt_deferred_unmaps() + kame_pool_rt_forced_releases();
+    std::printf("      (%llu frees, %llu deferred)\n", frees, counted);
+    check(frees > 0, "the blocks were allocated");
+    check(counted == frees, "a drain does not end the deferral of other threads");
+
+    // The caller itself must not defer meanwhile, whatever the two flags say.
+    kame_pool_set_realtime_thread(KAME_RT_DEFER);
+    void *parked[4];
+    for(auto &p : parked) p = kame_pool_malloc(5u * 1024u * 1024u);
+    for(auto &p : parked) kame_pool_free(p);
+    kame_pool_rt_reset_counters();
+    kame_pool_trim();
+    check(kame_pool_rt_deferred_unmaps() == 0, "trim defers no unmap of its own");
+    check(kame_pool_rt_pending_bytes() == 0, "nothing is parked after a trim");
+    check(kame_pool_get_realtime_thread() == KAME_RT_DEFER,
+          "trim gives the thread its level back");
+    kame_pool_rt_drain();
+    check(kame_pool_get_realtime_thread() == KAME_RT_DEFER,
+          "and so does rt_drain");
+    kame_pool_set_realtime_thread(KAME_RT_OFF);
+    kame_pool_set_realtime_default(saved);
+}
+
 // ------------------------------------------------------------------ 2d
 static void test_mlock_regions() {
     std::printf("(2d) region-scoped mlock pins (and populates) pool memory\n");
@@ -539,6 +604,7 @@ int main() {
     test_pending_is_bounded();
     test_drain_beside_frees();
     test_reserve_beside_users();
+    test_drain_keeps_the_default();
     test_mlock_regions();
     test_thp_policy();
     test_os_fail_policy();

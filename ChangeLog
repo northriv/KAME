@@ -1,3 +1,15 @@
+* Mon Dec 28 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
+- kamepoolalloc (after v1.4.2): two more defects fixed, both in v1.4.2 and
+  before.  KAME itself calls none of the three functions.
+  * kame_pool_rt_drain() and kame_pool_trim() cleared the process-wide realtime
+    default while they ran.  Two calls at a time could leave it cleared for
+    good, and other threads did their unmaps inside free() meanwhile.  Now only
+    the calling thread stops deferring.
+  * large_alloc_bytes of kame_pool_get_stats() went below zero: a block recycled
+    from the cache was added with the size requested and subtracted with its
+    own, which may be larger.
+  New cases in alloc_rt_thread_test and alloc_stats_test.
+
 * Sun Dec 27 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - kamepoolalloc (after v1.4.2): three defects fixed, all of them in v1.4.2.
   * A size close to SIZE_MAX wrapped around: malloc(SIZE_MAX), calloc(SIZE_MAX,

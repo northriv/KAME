@@ -1165,7 +1165,10 @@ bool g_sys_image_loaded = false;
 // Per-thread realtime LEVEL (0 = off, 1 = KAME_RT_DEFER, 2 = KAME_RT_STRICT).
 // An int rather than a bool because the two levels buy different things at
 // very different prices — see `kame_pool_set_realtime_thread`.
+// RT_RECLAIMING while the thread is inside `kame_pool_rt_drain` or
+// `kame_pool_trim`: it defers nothing then, whatever the process default says.
 ALLOC_TLS_IE int g_rt_thread = 0;
+constexpr int RT_RECLAIMING = -1;
 // Process-wide floor for the DEFER behaviour, so a program can have every
 // thread stop making free-path syscalls without reaching into each one.  Read
 // only from cold release paths (`rt_defer_active`), so this costs nothing on
@@ -1345,12 +1348,30 @@ inline bool rt_settle_gate_wait() noexcept {
 
 
 //! True iff this thread must defer free-path reclaim — either because it was
-//! marked realtime itself, or because the process default says so.  Cold
-//! paths only, so the extra global load is free.
+//! marked realtime itself, or because the process default says so.  Not
+//! while it is giving memory back on purpose (`RtReclaimScope`).  Cold paths
+//! only, so the extra global load is free.
 inline bool rt_defer_active() noexcept {
-	return g_rt_thread != 0
-	    || g_rt_default.load(std::memory_order_relaxed) != 0;
+	const int level = g_rt_thread;
+	if(level != 0) return level != RT_RECLAIMING;
+	return g_rt_default.load(std::memory_order_relaxed) != 0;
 }
+
+//! For `kame_pool_rt_drain` and `kame_pool_trim`: what the calling thread
+//! releases in this scope reaches the kernel instead of being deferred again
+//! by the gate that queued it, and the counters do not tick for it.  Only the
+//! thread's own flag changes.  Clearing `g_rt_default` for the duration made
+//! the other threads unmap in their own free(), and two such calls at a time
+//! could leave it cleared for good: the second one read, and later put back,
+//! the 0 of the first.
+struct RtReclaimScope {
+	RtReclaimScope() noexcept : m_saved(g_rt_thread) { g_rt_thread = RT_RECLAIMING; }
+	~RtReclaimScope() { g_rt_thread = m_saved; }
+	RtReclaimScope(const RtReclaimScope &) = delete;
+	RtReclaimScope &operator=(const RtReclaimScope &) = delete;
+private:
+	const int m_saved;
+};
 
 //! Call at every site about to create a NEW mapping.  Returns false iff
 //! the caller must fail the allocation instead (`KAME_RT_OS_FAIL`), which
@@ -8399,10 +8420,7 @@ extern "C" void kame_pool_rt_reset_counters(void) noexcept {
 // from the second cycle on (bench_rt_wcet: rt_violations = 2, the 8 MiB band
 // after a drain).  Releasing cached memory is kame_pool_trim()'s job now.
 //
-// The calling thread's own RT flag is cleared for the duration, so the
-// releases below actually reach `munmap` instead of being re-deferred by the
-// very gate that queued them (and so the counters do not tick for our own
-// work).
+// The callers hold an `RtReclaimScope`.
 static void rt_settle_pending() noexcept {
 	if(g_rt_pending_unmap.load(std::memory_order_relaxed) == nullptr)
 		return;
@@ -8423,12 +8441,8 @@ static void rt_settle_pending() noexcept {
 }
 
 extern "C" void kame_pool_rt_drain(void) noexcept {
-	const int saved_rt  = g_rt_thread;
-	const int saved_def = g_rt_default.exchange(0, std::memory_order_relaxed);
-	g_rt_thread = 0;
+	RtReclaimScope reclaiming;
 	rt_settle_pending();
-	g_rt_thread = saved_rt;
-	g_rt_default.store(saved_def, std::memory_order_relaxed);
 }
 
 // The `mi_collect` / `malloc_trim` / `arena.N.purge` analogue: give back
@@ -8438,11 +8452,9 @@ extern "C" void kame_pool_rt_drain(void) noexcept {
 // and the global L2 cache, which also returns the pages of chunks a realtime
 // free released without `madvise`.  What it releases has to be mapped (and
 // faulted) again by whoever needs it next, so a realtime thread prewarms
-// again after it.  Same flag handling as kame_pool_rt_drain.
+// again after it.
 extern "C" void kame_pool_trim(void) noexcept {
-	const int saved_rt  = g_rt_thread;
-	const int saved_def = g_rt_default.exchange(0, std::memory_order_relaxed);
-	g_rt_thread = 0;
+	RtReclaimScope reclaiming;
 
 	// (§tl-cap) This thread's own lists go back to their chunks first, so the
 	// chunks they held release into the caches emptied below.
@@ -8494,9 +8506,6 @@ extern "C" void kame_pool_trim(void) noexcept {
 			lrc_release(b, sz, kind);
 		}
 	}
-
-	g_rt_thread = saved_rt;
-	g_rt_default.store(saved_def, std::memory_order_relaxed);
 }
 
 // Prewarm: allocate + PAGE-TOUCH + free the given size classes so that the
@@ -8664,8 +8673,9 @@ PoolAllocatorBase::allocate_large_va(std::size_t size, bool *zeroed) noexcept {
 	// (§28.2) Track live large-alloc count + bytes for kame_pool_get_stats.
 	// On a recycled hit we've just transferred the block out of the cache
 	// (recycle_pop_fit already did `g_lrc_bytes -= sz`) so it correctly
-	// enters the "live in program" bucket here either way.
-	stats_inc_large(mmap_size);
+	// enters the "live in program" bucket here either way.  With its own
+	// size, which deallocate_large_va() takes off again, not the requested one.
+	stats_inc_large(meta->mmap_size);
 	return base + ALLOC_PAGE_SIZE;
 }
 

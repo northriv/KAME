@@ -138,6 +138,35 @@ int main() {
         std::printf("  [ok] 100 MiB huge alloc+free: count and bytes both step then back\n");
     }
 
+    // (3b) A block recycled from the cache may be larger than the request.  It
+    //      counts with its own size, or the bytes sink below zero with every
+    //      allocation that takes it (until 2026-12-28).
+    {
+        kame_pool_free(kame_pool_malloc(5900 * 1024));   // parked
+        auto s0 = snap();
+        for(int i = 0; i < 100; i++) {
+            void *p = kame_pool_malloc(5100 * 1024);
+            auto s1 = snap();
+            CHECK(s1.large_alloc_count == s0.large_alloc_count + 1,
+                  "recycled alloc didn't bump count");
+            CHECK(s1.large_alloc_bytes >= s0.large_alloc_bytes + 5100 * 1024,
+                  "recycled alloc: bytes %zu → %zu",
+                  s0.large_alloc_bytes, s1.large_alloc_bytes);
+            CHECK(p && (s1.large_alloc_bytes - s0.large_alloc_bytes
+                        >= kame_pool_malloc_usable_size(p)),
+                  "recycled alloc counts less than its usable size");
+            kame_pool_free(p);
+        }
+        auto s2 = snap();
+        CHECK(s2.large_alloc_count == s0.large_alloc_count,
+              "recycled frees didn't restore count");
+        CHECK(s2.large_alloc_bytes == s0.large_alloc_bytes,
+              "recycled frees didn't restore bytes: %zd vs %zd",
+              (ptrdiff_t)s2.large_alloc_bytes, (ptrdiff_t)s0.large_alloc_bytes);
+        std::printf("  [ok] 100x 5.1 MB from a parked 5.9 MB block: bytes %zu → %zu\n",
+                    s0.large_alloc_bytes, s2.large_alloc_bytes);
+    }
+
     // (4) cap-tighten drains the cache → cache_bytes should fall.
     {
         // Pump some content into the cache.
