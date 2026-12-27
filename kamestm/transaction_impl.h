@@ -1536,6 +1536,7 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
         if(tr.hasInsertedOnline( *this, *var))
             return true; //and released it.
         tr.m_inserted_online.emplace_back(m_link, var->m_link);
+        tr.claim_to_look(var->m_link);
         {
             scoped_atomic_view<PacketWrapper> wrapper( *var->m_link);
             if(wrapper && wrapper->hasPriority()) //as a new node.
@@ -1658,6 +1659,7 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                 //the commitment.
                 Node *old_parent = nullptr;
                 inserted_online = !var->reverseLookup(tr.m_oldpacket, false, 0, false, &old_parent) || (old_parent != this);
+                tr.claim_to_look(var->m_link);
                 nullsubwrapper = scoped_atomic_view<PacketWrapper>(
                     *var->m_link,
                     scoped_atomic_view<PacketWrapper>::ADAPTIVE_THRESHOLD,

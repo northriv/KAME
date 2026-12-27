@@ -700,6 +700,8 @@ private:
         //! path of `_negotiate_internal`.  Called from
         //! `Snapshot::drop_tags_n_privilege`.
         static void    release_priv_count_slot() noexcept;
+        //! The increment that pairs with it.
+        static void    add_priv_count_slot() noexcept;
         //! Whether some other Tx currently blocks us via the fair-mode
         //! privilege mechanism.  With KAME_PER_LINKAGE_PRIVILEGE=1
         //! (default), the per-Linkage `m_transaction_started_time`
@@ -1811,21 +1813,20 @@ public:
     }
     //! \return whether OUR stamp owns \a link's slot when this returns —
     //! the same predicate `NegotiationCounter::i_am_privileged_now` computes,
-    //! but from the load and the store-verify this function already performs,
+    //! but from the load and the CAS this function already performs,
     //! so the caller pays nothing for it.  A caller that tags BEFORE acquiring
     //! its view (the HIGHEST path) uses this instead of a second slot read,
-    //! which also closes the window between the verify below and that read:
+    //! which also closes the window between the CAS below and that read:
     //! a peer overwriting in it would send us down the weak acquire even
     //! though our stamp had landed.
     //!
     //! Note the two ways the answer can be true.  Either we preempted and the
-    //! verify passed, or we did not preempt because the slot ALREADY carries
+    //! CAS succeeded, or we did not preempt because the slot ALREADY carries
     //! our own privileged stamp (`_diff == 0` against ourselves, from an
     //! earlier touch of this Linkage in the same Snapshot) — the dedup path
     //! below.  Reporting "did I store?" would call that second case a loss.
     bool tag_as_contender(const local_shared_ptr<typename Node<XN>::Linkage> &link) noexcept {
-        // CAS-loop variant (Option A). Atomically claim the linkage's
-        // priority slot iff the slot is empty OR the current tagger is
+        // Atomically claim the linkage's priority slot iff the slot is empty OR the current tagger is
         // YOUNGER than us (compare on stamp_us only — the tid packed in
         // the upper 16 bits would otherwise dominate). Without the CAS,
         // a non-atomic load-compare-store can let a younger Tx overwrite
@@ -1836,11 +1837,10 @@ public:
         // [ll-debug] dump in ChangeLog / paper §X.).
         using NC = typename Node<XN>::NegotiationCounter;
         auto &slot = link->m_transaction_started_time;
-        // ----- Option B (relaxed store + acquire verify) -----
-        // Linkage stamp may transiently reflect a younger Tx (eventually
-        // corrected by other Txs' retries); the probe-side false-positive
-        // is still avoided because this Tx simply doesn't track the
-        // linkage in its list when its store didn't survive.
+        // One CAS: if the slot has changed since it was read, somebody else has
+        // just tagged or left it, and this Tx tries again at its next touch.
+        // Only one that claims_all() goes on until its stamp, or that of an
+        // older Tx, is there.
         //
         // The kind bits in the stamp are taken from the thread-local
         // detail::s_current_op_kind, set by ScopedOpKind at bundle /
@@ -1875,7 +1875,7 @@ public:
         // Same class as never-expiring NORMAL/HIGHEST privilege, now on every
         // HIGHEST tag rather than on a probe-gated few.
         const detail::StampKind my_kind =
-            (m_registered_privileged || highest_mask_current_())
+            (m_registered_privileged || highest_mask_current_() || claims_all())
                 ? detail::StampKind::Reserved
                 : *detail::s_current_op_kind;
         const auto my_stamp = NC::with_kind(m_started_time, my_kind);
@@ -1885,6 +1885,8 @@ public:
         // STAMP_US_BITS (44 since the PRIO field; the constant is the
         // authority), wrap-safe over any realistic boot session.
         auto cur = slot.load(std::memory_order_relaxed);
+        if(claims_all() && (cur == my_stamp))
+            return true; // from an earlier touch, and in the list.
         //
         // Symmetric "preempt window" rule (per user):
         //
@@ -2033,6 +2035,10 @@ public:
             } else if(_shield_highest) {
                 detail::count_highest_tag_shield();
                 _preempt = false;
+            } else if(claims_all()) {
+                // By age alone, without the burst window; also over our own
+                // plain tag.
+                _preempt = (_diff > 0) || ((_diff == 0) && !_cur_is_priv);
             } else if(_diff > 0) {
                 // I'm older.  cur is younger.
                 if(!_i_am_priv && _cur_is_priv) {
@@ -2100,9 +2106,14 @@ public:
             }
             // ====== end PREEMPT-RESERVED DIAGNOSTIC ======
 #endif
-            slot.store(my_stamp, std::memory_order_release);
-            if(slot.load(std::memory_order_acquire) != my_stamp) [[unlikely]]
-                return false;  // overwritten — don't add to list
+            if( !slot.compare_exchange_strong(cur, my_stamp,
+                    std::memory_order_release, std::memory_order_relaxed)) [[unlikely]]
+                // Somebody came first — don't add to list
+                return claims_all() ? tag_as_contender(link) : false;
+            if(claims_all() && !m_registered_privileged && !highest_mask_current_()) {
+                m_registered_privileged = true;
+                NC::add_priv_count_slot();
+            }
 
             // Per-Linkage recent-ops log (m_recent_ops_state) is updated only
             // at confirmed publish points (bundle Phase 4 success with
@@ -2113,23 +2124,7 @@ public:
             // into the period EMA and pollute the gate-return signal.
         }
 
-        // ----- Option A (CAS-loop; kept for bench comparison) ---------------
-        // Stronger invariant: linkage stamp always reflects the OLDEST
-        // currently-attempting Tx (no transient younger-overrides-older
-        // window). Costlier on contention (CAS retries).
-        //
-        //     auto cur = slot.load(std::memory_order_relaxed);
-        //     while(!cur ||
-        //           NC::signed_diff_us_packed(cur, m_started_time) > 0) {
-        //         if(slot.compare_exchange_weak(cur, m_started_time,
-        //                 std::memory_order_release,
-        //                 std::memory_order_relaxed))
-        //             break;
-        //     }
-        //
-        // -------------------------------------------------------------------
-
-        // Whether our stamp owns the slot now.  When we preempted, the verify
+        // Whether our stamp owns the slot now.  When we preempted, the CAS
         // above already proved it (we would have returned false otherwise).
         // When we did not, the slot is somebody's -- possibly OURS, from an
         // earlier touch in this Snapshot -- and the test is the one
@@ -2147,6 +2142,23 @@ public:
                 return _mine_now; //duplicated.
         m_tagged_linkages.push_back(link);
         return _mine_now;
+    }
+
+    //! Whether this transaction stamps every Linkage before it looks at it.
+    //! \sa KAME_STM_CLAIM_ALL_RETRIES.
+    bool claims_all() const noexcept {
+#if KAME_STM_COMPACT_STATE
+        return false; // no privilege there.
+#else
+        return m_retries.count >= KAME_STM_CLAIM_ALL_RETRIES;
+#endif
+    }
+    //! \a link is about to be read without a ScopedNegotiateLinkage.
+    void claim_to_look(const local_shared_ptr<typename Node<XN>::Linkage> &link) noexcept {
+        if(claims_all()) [[unlikely]] {
+            tag_as_contender(link);
+            std::atomic_thread_fence(std::memory_order_seq_cst); // \sa ScopedNegotiateLinkage.
+        }
     }
 
     //! Walks m_tagged_linkages and clears each linkage's tag only if it
@@ -2474,6 +2486,17 @@ protected:
         bool m_flag = false;
     };
     PrivilegeFlag m_registered_privileged;
+    //! Retries of this transaction so far: attempts, and passes of the loops
+    //! inside one.  Unlike m_tx_retry_count it never goes back.  Not copied or
+    //! assigned with a Snapshot: \sa TagList.
+    struct Retries {
+        uint16_t count = 0; //!< stays at its maximum.  Two bytes fit in the padding.
+        Retries() noexcept = default;
+        Retries(const Retries &) noexcept {}
+        Retries &operator=(const Retries &) noexcept {return *this;}
+        void operator++() noexcept {count += (count != UINT16_MAX);}
+    };
+    Retries m_retries;
     //! Rule-0 patience (see tag_as_contender): the foreign Reserved stamp this
     //! Tx is currently waiting behind, and when it first saw it.  Single slot:
     //! if a grand-scope Tx alternates between different holders on different
@@ -2645,6 +2668,7 @@ public:
         this->m_tagged_linkages.take(x.m_tagged_linkages);
         this->m_registered_privileged = (bool)x.m_registered_privileged;
         x.m_registered_privileged = false;
+        this->m_retries.count = x.m_retries.count;
     }
     //! Releases any tagged linkages (clearing m_transaction_started_time
     //! when it still equals ours) so later contenders don't race against
@@ -2770,6 +2794,7 @@ private:
         // from Node::snapshot()'s retry loop — see the doc-block at the
         // field declaration. The probe consumes the aggregated value.
         ++this->m_tx_retry_count;
+        ++this->m_retries;
         Node<XN> &node(this->m_packet->node());
         // Pre-commit retry tag: kind = BUNDLE for multilevel
         // (multi-nodal) Tx, NONE for SingleTransaction.  See

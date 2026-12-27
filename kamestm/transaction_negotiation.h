@@ -266,9 +266,9 @@ class ScopedNegotiateLinkage {
     static bool highest_tags_eagerly_() noexcept {
         return getCurrentPriorityMode() == Priority::HIGHEST;
     }
-    //! HIGHEST stamps the slot BEFORE it takes the view; everyone else keeps
-    //! the original order (view, then tag).  Two things follow, and the second
-    //! is the reason to do it.
+    //! HIGHEST stamps the slot BEFORE it takes the view, and so does a Tx that
+    //! claims_all(); everyone else keeps the original order (view, then tag).
+    //! Two things follow, and the second is the reason to do it.
     //!
     //!   * The untagged entry disappears.  Between the acquire and the tag,
     //!     HIGHEST holds a view of a Linkage it has not claimed, and a peer
@@ -301,7 +301,17 @@ class ScopedNegotiateLinkage {
     //! never-expiring HIGHEST privilege here, and the earlier claim is the
     //! intent rather than an accident.
     bool _tag_before_acquire_() const noexcept {
-        return m_eager && m_should_tag && highest_tags_eagerly_();
+        return m_eager && m_should_tag
+            && (highest_tags_eagerly_() || m_snap->claims_all());
+    }
+    //! Every loop that may go on for ever makes a scope with retry > 0 in each
+    //! pass but the first.
+    //! \return whether the transaction stamps before it looks, also on a
+    //!         Linkage that would be tagged on exit only.
+    static bool _count_retry(Snapshot<XN> &snap, int retry) noexcept {
+        if(retry > 0)
+            ++snap.m_retries;
+        return snap.claims_all();
     }
     bool            m_committed = false;
     bool            m_contention_observed = false;  // forces dtor tag despite retry==0
@@ -444,8 +454,8 @@ public:
                            int caller_line = __builtin_LINE()) noexcept
         : m_link(std::move(link)), m_snap(&snap),
           m_mult_wait(mult_wait),
-          m_eager(mode == TagMode::OnEntry),
-          m_should_tag(retry != 0 || highest_tags_eagerly_())
+          m_eager((mode == TagMode::OnEntry) | _count_retry(snap, retry)),
+          m_should_tag(retry != 0 || highest_tags_eagerly_() || snap.claims_all())
 #if KAME_ENABLE_RUNNER_DIGEST
         , m_caller_line(caller_line)
 #endif
@@ -512,14 +522,13 @@ public:
             // StoreLoad fence (per the 2026-08-14 memory-order audit): the
             // reorder's bound assumes the tag is VISIBLE before the view is
             // read, and that is the one ordering release/acquire cannot buy.
-            // The store-verify above does not prove it either -- an
-            // own-location acquire load is satisfied from the store buffer
-            // (store forwarding), on x86 and ARM alike.  Without this fence
-            // the guarantee was parasitic on x86 only (the view pin's locked
+            // The release CAS above does not either, on ARM64.  Without this
+            // fence the guarantee was parasitic on x86 only (the view pin's locked
             // RMW drains the buffer) and absent on ARM64 (casal's acquire
             // half does not order an earlier store before its own load), so
             // a ns-scale window re-admitted the +1 the reorder deletes.
-            // Cost: HIGHEST first-touch per Linkage per Snapshot only.
+            // Cost: HIGHEST first-touch per Linkage per Snapshot, and a Tx that
+            // claims_all().
             // This closes H's half of the store-buffering pair and GenMC
             // confirms it is individually necessary (tests/tlaplus/
             // test_negotiate_reserve.c: violation with it removed even when
@@ -607,8 +616,8 @@ public:
                            int caller_line = __builtin_LINE()) noexcept
         : m_link(std::move(link)), m_snap(&snap),
           m_mult_wait(mult_wait),
-          m_eager(mode == TagMode::OnEntry),
-          m_should_tag(retry != 0 || highest_tags_eagerly_())
+          m_eager((mode == TagMode::OnEntry) | _count_retry(snap, retry)),
+          m_should_tag(retry != 0 || highest_tags_eagerly_() || snap.claims_all())
 #if KAME_ENABLE_RUNNER_DIGEST
         , m_caller_line(caller_line)
 #endif
@@ -684,8 +693,8 @@ public:
                            int caller_line = __builtin_LINE()) noexcept
         : m_link(std::move(link)), m_snap(&snap),
           m_mult_wait(mult_wait),
-          m_eager(mode == TagMode::OnEntry),
-          m_should_tag(retry != 0 || highest_tags_eagerly_())
+          m_eager((mode == TagMode::OnEntry) | _count_retry(snap, retry)),
+          m_should_tag(retry != 0 || highest_tags_eagerly_() || snap.claims_all())
 #if KAME_ENABLE_RUNNER_DIGEST
         , m_caller_line(caller_line)
 #endif

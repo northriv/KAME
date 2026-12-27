@@ -422,6 +422,19 @@
 #define KAME_STM_WAIT_BUDGET 1
 #endif
 
+// A transaction that has retried this many times, passes of the loops inside
+// one attempt included, stamps every Linkage with its privilege BEFORE it
+// looks at it, as HIGHEST does from the start at nearly all of them.  From
+// then on each younger transaction can write there only what it had
+// negotiated for already, so the oldest one is bound to end.  The livelock
+// probe claims far earlier as a rule, but only on the Linkages where a
+// disturbance has been noticed, and not in every pattern.  Only the stamp is
+// as with HIGHEST: this one yields to HIGHEST, and to an older privilege, as
+// before.  Never if larger than 65535.
+#ifndef KAME_STM_CLAIM_ALL_RETRIES
+#define KAME_STM_CLAIM_ALL_RETRIES 64
+#endif
+
 
 
 #ifndef KAME_STM_NEG_DIAG

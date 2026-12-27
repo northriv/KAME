@@ -173,7 +173,8 @@ if(NOT KAMESTM_HAVE_LOCKFREE_64)
         transaction_starvation_test
         transaction_priv_strip_test
         transaction_highest_older_wins_test
-        transaction_priv_expiry_test)
+        transaction_priv_expiry_test
+        transaction_claim_all_test)
     # These carry 64-bit atomics of their OWN (latency sums, per-thread
     # progress counters) and so do not even link here.  Left as-is on purpose:
     # a bench legitimately wants a 64-bit tally, the same call already made for
@@ -232,7 +233,8 @@ set(kamestm_test_names
 # the library.  On Windows the pool, which has one too, is compiled into each
 # test.
 if(NOT WIN32)
-    list(APPEND kamestm_test_names transaction_insert_release_test)
+    list(APPEND kamestm_test_names transaction_insert_release_test
+        transaction_claim_all_test)
 endif()
 
 if(NOT KAMESTM_HAVE_LOCKFREE_64)
@@ -417,6 +419,13 @@ add_test(NAME transaction_once_test COMMAND transaction_once_test)
 # runs in the middle of them: no update is lost, and nothing uncommitted shows.
 if(TARGET transaction_insert_release_test)
     add_test(NAME transaction_insert_release_test COMMAND transaction_insert_release_test)
+endif()
+
+# A transaction into which another thread cuts each time ends: after many
+# retries it stamps every Linkage before it looks.  White-box.
+if(TARGET transaction_claim_all_test)
+    add_test(NAME transaction_claim_all_test COMMAND transaction_claim_all_test)
+    target_compile_options(transaction_claim_all_test PRIVATE -fno-access-control)
 endif()
 
 if(TARGET transaction_priv_pin_test)

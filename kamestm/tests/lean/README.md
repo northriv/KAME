@@ -219,15 +219,16 @@ Taken for granted.  If one of these fails, the theorems do not apply:
   copies that it goes on writing to.  Nothing in KAME does so.
 - For theorem 12, the rule `Yields`.  It was not proved for the C++, but tried with KAME c18e9dd35:
   - With the tag of an old transaction on a node, and 2 or 4 threads that keep starting new ones, there was at
-    most one write to that node later than 0.02 s after the tag, in 80 runs of 0.1 s.  A tag can be lost in a
+    most one write to that node later than 0.02 s after the tag, in 80 runs of 0.1 s.  A tag could be lost in a
     race; it was in 1 of 80 other runs, where it was set only once.  A transaction sets it again whenever it
-    tries again.
+    tries again.  After 9.2 beta, it is placed by a CAS, and not lost in this way.
   - With 1 or 3 threads that keep committing to a node in the middle, a thread took 30 million snapshots of the
     node below in 10 s.  The slowest took 25 ms.
-  - **An exception:** if the node in the middle is replaced every time just before the snapshot checks it again,
-    the snapshot did not end in the 10 s of the trial.  `walkUpChainImpl` does not tag a node that it finds
-    changed on the way.  This needs another thread that comes in at exactly that moment every time, and was not
-    seen without arranging it.
+  - **An exception, up to 9.2 beta:** if the node in the middle is replaced every time just before the snapshot
+    checks it again, the snapshot did not end in the 10 s of the trial.  `walkUpChainImpl` did not tag a node
+    that it found changed on the way.  This needed another thread that comes in at exactly that moment every
+    time, and was not seen without arranging it.  In later versions a transaction that has retried 64 times tags every node before
+    it looks at it (`KAME_STM_CLAIM_ALL_RETRIES`), and the snapshot ends (`transaction_claim_all_test`).
 
 Left out:
 

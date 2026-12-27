@@ -92,7 +92,8 @@ _Atomic(int)      p_won;     /* P's win landed */
 
 static void *thread_H(void *arg) {
     (void)arg;
-    /* tag_as_contender, Option B: store + verify (transaction.h). */
+    /* tag_as_contender (transaction.h).  It has one release CAS now, in place
+     * of a store and this check; that orders the load below no better. */
     atomic_store_explicit(&tag, H_STAMP, memory_order_release);
     uint64_t v = atomic_load_explicit(&tag, memory_order_acquire);
     if (v == H_STAMP) {

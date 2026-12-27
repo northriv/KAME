@@ -881,6 +881,12 @@ void Node<XN>::NegotiationCounter::release_priv_count_slot() noexcept {
     s_num_privileged_threads.fetch_sub(1, std::memory_order_relaxed);
 #endif
 }
+template <class XN>
+void Node<XN>::NegotiationCounter::add_priv_count_slot() noexcept {
+#if (KAME_STM_MIN_RUNNERS != 0) || (KAME_STM_MAX_RUNNERS != 0)
+    s_num_privileged_threads.fetch_add(1, std::memory_order_relaxed);
+#endif
+}
 
 #if (KAME_STM_MIN_RUNNERS != 0) || (KAME_STM_MAX_RUNNERS != 0)
     // Update max C_obs (relaxed: approximate max is fine)
@@ -923,10 +929,11 @@ ScopedNegotiateLinkage<XN>::_negotiate() noexcept {
     return;
 #else
     using NC = typename Node<XN>::NegotiationCounter;
-    if( !NC::is_active_stamp(
-            m_link->m_transaction_started_time.load(std::memory_order_relaxed)))
-        [[likely]]
+    const auto stamp = m_link->m_transaction_started_time.load(std::memory_order_relaxed);
+    if( !NC::is_active_stamp(stamp)) [[likely]]
         return;
+    if(m_snap->claims_all() && (NC::stamp_tid(stamp) == NC::stamp_tid(m_snap->m_started_time)))
+        return; // ours; the walk over all our tags below would find nothing to do.
     _negotiate_internal();
 #endif
 }

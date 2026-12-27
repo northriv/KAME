@@ -144,7 +144,10 @@ the HIGHEST class) — with a symmetric ~100 µs `KAME_STM_PREEMPT_WINDOW_US`
 burst window damping preemption between near-contemporaneous threads. A transaction that
 keeps losing escalates its tag to a *privileged* (Reserved-kind) stamp once
 the livelock probe fires (eligibility keyed on tag-ownership + retry count,
-not wall-clock age); only such Reserved stamps hard-block a peer's CAS
+not wall-clock age); after `KAME_STM_CLAIM_ALL_RETRIES` (64) retries, passes
+of the loops inside one attempt included, it places such a stamp on every
+linkage *before* it reads it, as a `HIGHEST` transaction does from the start on
+nearly all of them. Only Reserved stamps hard-block a peer's CAS
 (`fair_mode_blocks_me`) — a plain tag merely shortens the loser's adaptive
 backoff. Priority bands modulate expiry: only LOW-priority holders (LOWEST /
 UI_DEFERRABLE / SCRIPTING) can be expired or evicted; NORMAL / HIGHEST
@@ -393,7 +396,10 @@ For progress also:
 
 4. **The oldest transaction gets its way in the long run.**  The negotiation is
    there for this, but the proof takes it for granted.  TLC checks the
-   negotiation for finite cases (Layer 2, below).
+   negotiation for finite cases (Layer 2, below).  In 9.2 beta itself, another
+   thread that comes in at exactly the wrong moment every time can prevent it; this
+   was seen only in a test made for it.  Later versions have a rule against that
+   (`KAME_STM_CLAIM_ALL_RETRIES`).
 5. **Threads keep running.**  No lock is held during a transaction, but one of
    priority `NORMAL` or `HIGHEST` that has claimed privilege on a node keeps it until
    it ends.  If its thread is stopped for good, others that need that node wait
@@ -577,6 +583,7 @@ deterministically through the public API:
 | `transaction_priv_pin_test` | the behavioural net over the same fix: **no thread may ever be pinned for a watchdog-class stretch**, keeping a 2026-07-30 field crash (SIGABRT via the negotiation HANG watchdog) as a regression |
 | `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
+| `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
 | `transaction_move_test` | white-box: the tags and the privilege of a transaction are cleared once, by the object that has them, also after a move (Python's `Transaction(node)` is moved) or a copy |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base; and throws `NodeNotFoundError`, which can be caught, if the node has left the supernode |
