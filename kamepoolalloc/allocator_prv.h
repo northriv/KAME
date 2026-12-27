@@ -1583,6 +1583,20 @@ public:
 		    (uintptr_t)p & ~((uintptr_t)ALLOC_MIN_MMAP_SIZE - 1u));
 	}
 
+	//! (§19) Whether `p`, in a slot the radix calls KAME_RADIX_LARGE, is that
+	//! block's own pointer.  A block shorter than its 32 MiB slot leaves the
+	//! rest of the slot unmapped, and another mapping can lie there -- a libc
+	//! chunk, when the pool's own 32 MiB-aligned mmap is refused (routine on
+	//! ILP32, where an aligned ~37 MiB hole runs out first).  Taken for the
+	//! block, its free cleared the slot of a live block and released it, and
+	//! that block's own free then went to libc ("free(): invalid pointer").
+	//! Every large block hands out base + ALLOC_PAGE_SIZE, so that is the one
+	//! pointer that is its; no memory is read to tell.
+	static inline bool large_owns(const void *p) noexcept {
+		return ((uintptr_t)p & ((uintptr_t)ALLOC_MIN_MMAP_SIZE - 1u))
+		    == (uintptr_t)ALLOC_PAGE_SIZE;
+	}
+
 	//! 32-MiB region header.  The radix kind at `base >> 25` (base = the
 	//! 32-MiB-aligned region start = `region_idx << 25`) selects which
 	//! metadata lives at offset 0:

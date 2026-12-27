@@ -4270,7 +4270,9 @@ PoolAllocatorBase::deallocate_cold(void *p) noexcept {
 	// free pays ONE predicted-not-taken compare, not two (§19 originally
 	// added a second `== LARGE` test in series on every free).
 	if(__builtin_expect(kind != (int)KAME_RADIX_POOL, 0)) {
-		if(kind == (int)KAME_RADIX_ABSENT) {               // foreign → libsystem free
+		// A LARGE slot can hold a foreign pointer too, past a block shorter
+		// than the slot (see large_owns).
+		if(kind == (int)KAME_RADIX_ABSENT || !large_owns(p)) {   // foreign → libsystem free
 			libsystem_free_for_pool(p);
 			return;
 		}
@@ -4514,6 +4516,7 @@ PoolAllocatorBase::size_of(void *p) {
 	int kind = radix_lookup(p);
 	if(kind <= (int)KAME_RADIX_ABSENT) return 0;
 	if(kind == (int)KAME_RADIX_LARGE) {
+		if( !large_owns(p)) return 0;        // foreign, past a shorter block
 		// (§19) Usable = the full slot past the meta page.  Returns
 		// mmap_size - PAGE (not the user-requested alloc_size), matching
 		// malloc_usable_size's libc convention of reporting the actually-

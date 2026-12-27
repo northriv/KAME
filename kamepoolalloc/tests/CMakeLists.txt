@@ -294,6 +294,13 @@ if(USE_KAME_ALLOCATOR)
     add_executable(alloc_dedicated_fast_test_dynamic alloc_dedicated_fast_test.cpp)
     target_link_libraries(alloc_dedicated_fast_test_dynamic kamepoolalloc Threads::Threads)
 
+    # (§19) A foreign pointer in the unmapped rest of a large block's 32 MiB
+    # slot is not taken for the block (see the test's header).
+    if(UNIX)
+        add_executable(alloc_large_stray_test alloc_large_stray_test.cpp)
+        target_link_libraries(alloc_large_stray_test kamepoolalloc Threads::Threads)
+    endif()
+
     # (§tls-ie) A process that dlopen()s more TLS-using libraries than glibc's
     # DTV surplus (~14) makes glibc grow the DTV with the pool's malloc from
     # inside __tls_get_addr; any dynamic-TLS access in the pool then recursed
@@ -522,6 +529,9 @@ if(USE_KAME_ALLOCATOR)
     add_test(NAME alloc_thread_exit_unarmed_test_dynamic COMMAND alloc_thread_exit_unarmed_test_dynamic)
     add_test(NAME alloc_dedicated_fast_test COMMAND alloc_dedicated_fast_test)
     add_test(NAME alloc_dedicated_fast_test_dynamic COMMAND alloc_dedicated_fast_test_dynamic)
+    if(UNIX)
+        add_test(NAME alloc_large_stray_test COMMAND alloc_large_stray_test)
+    endif()
     if(UNIX AND NOT APPLE)
         add_test(NAME alloc_tls_dtv_test
                  COMMAND alloc_tls_dtv_test $<TARGET_FILE_DIR:alloc_tls_dtv_mod1> 24)

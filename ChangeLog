@@ -9,6 +9,23 @@
     from the cache was added with the size requested and subtracted with its
     own, which may be larger.
   New cases in alloc_rt_thread_test and alloc_stats_test.
+- kamepoolalloc (after v1.4.2): a free of a pointer that was not the pool's
+  could release a live large block, in v1.4.2 and before.  Such a pointer, in
+  the unmapped rest of a large block's 32 MiB slot, was taken for the block:
+  its free cleared the slot of the live block and released it, and the
+  block's own free then went to
+  libc ("free(): invalid pointer"), or segfaulted on the unmapped meta page;
+  malloc_usable_size() of it gave the block's size.  A large block (4..32
+  MiB) is mapped at a 32 MiB-aligned base only as long as it is, and the
+  radix marks the whole slot; a libc chunk lies there when the pool's own
+  aligned mmap is refused, which on ILP32 is routine -- the new case 2c' of
+  alloc_rt_thread_test saw 2 000-8 000 refusals a run on i586, and aborted
+  2 runs in 5 there (i486 and i586, release and with asserts; never on
+  LP64, where no mmap failed).  A large block hands out base + one page, so
+  free and malloc_usable_size now take only that pointer for it
+  (large_owns()); any other one in the slot goes to libc.
+  New test alloc_large_stray_test: it places a mapping in that rest of a slot
+  itself, so without the fix it fails the same on LP64 and ILP32.
 
 * Sun Dec 27 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - kamepoolalloc (after v1.4.2): three defects fixed, all of them in v1.4.2.
