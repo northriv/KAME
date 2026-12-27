@@ -133,7 +133,8 @@ private:
             // XCalibratedEntry::onSelectionChanged).
             Snapshot fresh_shot( *list);
             // Retry deferred label resolution if pending
-            for(bool committed = true;;) {
+            for(;;) {
+                bool committed = true; //also if the label has changed meanwhile, and is not in the list.
                 Snapshot shot_self( *this);
                 XString pending = shot_self[ *this].pendingLabel();
                 if(pending.empty() || !fresh_shot.size(list))
