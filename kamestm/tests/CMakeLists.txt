@@ -218,6 +218,7 @@ set(kamestm_test_names
     transaction_same_start_test
     transaction_global_privilege_test
     transaction_once_test
+    transaction_listener_test
     transaction_priv_pin_test
     transaction_priority_mixed_test
     # Per-commit LATENCY tail (not throughput).  Pure observation: it times
@@ -424,6 +425,10 @@ endif()
 # from a Snapshot copies before it writes, and a listener out of memory does
 # not run the closure of a committed transaction again.
 add_test(NAME transaction_once_test COMMAND transaction_once_test)
+
+# A FLAG_AVOID_DUP listener ends with the newest event, also if several threads
+# talk to it at once, or if a registration has run out of memory.
+add_test(NAME transaction_listener_test COMMAND transaction_listener_test)
 
 # insert() and release() against a bundle() or a commit that another thread
 # runs in the middle of them: no update is lost, and nothing uncommitted shows.

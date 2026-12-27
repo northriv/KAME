@@ -89,6 +89,7 @@ struct Event {
     bool isStrictlyNewerThan(const SS &other) const noexcept {
         return !isOlderThan(other) && !_is_same(std::get<0>(tuple), other, 0);
     }
+    const auto &snapshot() const noexcept { return std::get<0>(tuple); }
 private:
     std::tuple<Args...> tuple;
 private:
@@ -238,6 +239,10 @@ private:
     shared_ptr<ListenerList> m_listeners;
 
     void connect(const shared_ptr<ListenerBase<Event_>> &);
+
+    //! For FLAG_AVOID_DUP: leaves the newest event in ListenerBase::event, and
+    //! registers a call of the listener if none is on its way.
+    static void pend(const shared_ptr<ListenerBase<Event_>> &, const Event_ &, const SS &);
 
     struct EventWrapper : public BufferedEvent {
         EventWrapper(const shared_ptr<ListenerBase<Event_>> &l) noexcept :
@@ -396,6 +401,36 @@ Talker<SS, Args...>::disconnect(const shared_ptr<Listener> &lx) {
 
 template <class SS, typename...Args>
 void
+Talker<SS, Args...>::pend(const shared_ptr<ListenerBase<Event_>> &listener, const Event_ &event, const SS &shot) {
+    atomic_unique_ptr<Event_> e(new Event_(event));
+    SS placed(shot); //of the event that we have put in last.
+    for(;;) {
+        e.swap(listener->event);
+        if( !e.get())
+            break; //None was waiting, or it has been issued already.
+        // The one taken out goes back only if it is strictly newer.  When serials
+        // are equal, prefer the new event (last-wins) to ensure fresh event args
+        // (e.g. shot_of_list in ListChangeEvent) are delivered.
+        if( !e->isStrictlyNewerThan(placed))
+            return;
+        // What comes out in exchange may be newer still: another thread can have
+        // put it in meanwhile, and dropped ours.  So look again.
+        placed = e->snapshot();
+    }
+    try {
+        BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
+                        new EventWrapperAvoidDup(listener)));
+    }
+    catch (...) {
+        // An event that stays without a registration would keep every later one
+        // from being registered.
+        e.swap(listener->event);
+        throw;
+    }
+}
+
+template <class SS, typename...Args>
+void
 Talker<SS, Args...>::Message::talk(const SS &shot) {
     if( !listeners) return;
     Event_ event(std::tuple_cat(std::forward_as_tuple(shot), std::move(args)));
@@ -411,22 +446,7 @@ Talker<SS, Args...>::Message::talk(const SS &shot) {
             if(listener->flags() & Listener::FLAG_MAIN_THREAD_CALL) {
                 try {
                     if(listener->flags() & Listener::FLAG_AVOID_DUP) {
-                        atomic_unique_ptr<Event_> newevent(new Event_(event) );
-                        newevent.swap(listener->event);
-                        if(newevent.get()) {
-                            // Keep old only if it is strictly newer than the new shot.
-                            // When serials are equal, prefer the new event (last-wins) to ensure
-                            // fresh event args (e.g. shot_of_list in ListChangeEvent) are delivered.
-                            if(newevent->isStrictlyNewerThan(shot)) {
-                                newevent.swap(listener->event);
-                                if( !newevent.get()) //in case older event has been already issued.
-                                    BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
-                                                new EventWrapperAvoidDup(listener)));
-                            }
-                        }
-                        else
-                            BufferedEvent::registerEvent(std::unique_ptr<BufferedEvent>(
-                                            new EventWrapperAvoidDup(listener)));
+                        pend(listener, event, shot);
                     }
                     else {
                         if(isMainThread())
