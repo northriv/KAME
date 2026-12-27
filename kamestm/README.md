@@ -179,7 +179,8 @@ disturbing each other.
   `UI_DEFERRABLE`, `SCRIPTING`) expires, about 50 ms after its transaction
   started.  Any transaction whose own stamp has not expired may then overwrite
   the stamp.  That of `NORMAL` and `HIGHEST`, which measurement and drivers use,
-  never expires.
+  never expires, and an expired transaction does not overwrite it, however old
+  it is itself.
 * **Release.**  `drop_tags_n_privilege()` clears a transaction's own stamps, by
   CAS: at the commit, in `~Transaction()`, and when a stand-alone `Snapshot`
   is complete.

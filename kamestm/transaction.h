@@ -1997,6 +1997,14 @@ public:
                 // younger writers with a ScopedWaitBudget would go on
                 // committing before us.  Two expired ones go by age, below.
                 _preempt = true;
+            } else if(NC::stamp_is_expired_lowprio(my_stamp)
+                      && !NC::stamp_is_lowprio(cur)
+                      && (NC::stamp_tid(cur) != NC::stamp_tid(my_stamp))) {
+                // Nor does an expired one take the slot back by its age from a
+                // NORMAL Tx, which would lose its privilege again and again.
+                // Among the low priorities the age decides, below: a fresh stamp
+                // there expires as well, and sparing it halved the throughput.
+                _preempt = false;
             } else if(claims_all()) {
                 // By age alone, without the burst window; also over our own
                 // plain tag.

@@ -41,7 +41,8 @@
 //! An expired stamp does not keep the slot, either: `tag_as_contender` lets a
 //! younger transaction overwrite it.  Until 2026-12-27 the age decided there.  A
 //! NORMAL transaction could not claim privilege then, and was starved by
-//! writers with a ScopedWaitBudget for as long as the older one went on.
+//! writers with a ScopedWaitBudget for as long as the older one went on.  Nor
+//! does an expired transaction take the slot of a NORMAL one back by its age.
 //!
 //! White-box (-fno-access-control): privilege claims are probe-gated and
 //! cannot be planted deterministically through the public API.
@@ -114,7 +115,7 @@ int main() {
         lk.m_transaction_started_time.store(0);
     }
 
-    // Who gets the slot.  The other transaction is the older one in each case.
+    // Who gets the slot.  The other transaction is the older one at first.
     struct TagCase {
         const char *name;
         int64_t age_us;
@@ -131,6 +132,13 @@ int main() {
         { "aged HIGHEST stamp    -> NORMAL leaves it", kOld,   P::HIGHEST, true,  Transactional::Priority::NORMAL, 0, false },
         { "aged lowprio stamp    -> new LOWEST takes it", kOld, P::LOW,    true,  Transactional::Priority::LOWEST, 0, true },
         { "aged lowprio stamp    -> aged LOWEST leaves it", kOld, P::LOW,  true,  Transactional::Priority::LOWEST, kOld / 2, false },
+        // From here on, it is the younger one.
+        { "fresh NORMAL stamp    -> aged LOWEST leaves it", kFresh, P::NORMAL, true, Transactional::Priority::LOWEST, kOld, false },
+        { "fresh NORMAL tag      -> aged LOWEST leaves it", kFresh, P::NORMAL, false, Transactional::Priority::LOWEST, kOld, false },
+        { "aged NORMAL stamp     -> older LOWEST leaves it", kOld, P::NORMAL, true, Transactional::Priority::LOWEST, 2 * kOld, false },
+        { "fresh lowprio stamp   -> aged LOWEST takes it", kFresh, P::LOW, true, Transactional::Priority::LOWEST, kOld, true },
+        { "fresh NORMAL stamp    -> older LOWEST takes it", kFresh, P::NORMAL, true, Transactional::Priority::LOWEST, 2 * kFresh, true },
+        { "aged lowprio stamp    -> older LOWEST takes it", kOld, P::LOW,   true,  Transactional::Priority::LOWEST, 2 * kOld, true },
     };
     for(const auto &c : tag_cases) {
         Transactional::ScopedPriority priority(c.mine);
