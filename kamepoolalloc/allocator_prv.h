@@ -1703,9 +1703,10 @@ public:
 	//! mmap a fresh 32-MiB-aligned region, init its RegionMeta (reserve
 	//! unit 0, has_free=1), register it in the radix tree, and push it on
 	//! the region list.  Returns the new region's metadata (== its base
-	//! pointer) or nullptr on cap-exceeded / mmap failure.  Shared by both
+	//! pointer) or nullptr on cap-exceeded / mmap failure.  `prefault` touches
+	//! its slot pages before that.  Shared by both
 	//! chunk-claim Pass-2 sites (`allocate_chunk<ALLOC>` and `claim_chunk`).
-	static RegionMeta *mmap_new_region() noexcept;
+	static RegionMeta *mmap_new_region(bool prefault = false) noexcept;
 
 private:
 	//! (§13.3) `s_mmapped_spaces[]` retired — region bases are derived

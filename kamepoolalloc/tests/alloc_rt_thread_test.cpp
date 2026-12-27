@@ -23,11 +23,14 @@
  */
 #include "../kame_pool.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 static int g_failures = 0;
 
@@ -204,6 +207,84 @@ static void test_pending_is_bounded() {
     kame_pool_rt_drain();
     check(kame_pool_rt_pending_bytes() == 0, "rt_drain settles the remainder");
     kame_pool_set_rt_pending_cap(saved);
+}
+
+// ----------------------------------------------------------------- 2c'
+// A drain takes the whole backlog while an ordinary free takes its first block.
+// Until 2026-12-27 the drain did not wait for the gate, and the ordinary free
+// could read a block that was unmapped already.  The window is a few
+// instructions wide: this passed nearly always before, too.
+static void test_drain_beside_frees() {
+    std::printf("(2c') rt_drain beside ordinary large frees\n");
+    const size_t kSize = 5u * 1024u * 1024u;
+    const size_t saved = kame_pool_get_large_cache_cap();
+    kame_pool_set_large_cache_cap(0);    // each large free reaches the backlog or munmap
+    std::atomic<bool> stop{false}, all_usable{true};
+    std::atomic<long> drains{0};
+    auto churn = [&](bool realtime) {
+        kame_pool_set_realtime_thread(realtime);
+        while( !stop) {
+            char *p = static_cast<char *>(kame_pool_malloc(kSize));
+            if(p) { p[0] = 1; p[kSize - 1] = 2; kame_pool_free(p); }
+            else all_usable = false;
+        }
+        kame_pool_set_realtime_thread(0);
+    };
+    std::vector<std::thread> ts;
+    for(int i = 0; i < 2; i++) ts.emplace_back(churn, true);
+    for(int i = 0; i < 2; i++) ts.emplace_back(churn, false);
+    for(int i = 0; i < 2; i++)
+        ts.emplace_back([&] { while( !stop) { kame_pool_rt_drain(); ++drains; } });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    stop = true;
+    for(auto &t : ts) t.join();
+    check(all_usable, "every allocation succeeded");
+    check(drains > 100, "the drains kept going");
+    kame_pool_rt_drain();
+    check(kame_pool_rt_pending_bytes() == 0, "nothing is left after the last drain");
+    kame_pool_set_large_cache_cap(saved);
+}
+
+// ----------------------------------------------------------------- 2c''
+// Until 2026-12-27 reserve_regions touched the pages of a region that other
+// threads could allocate from already, and wrote a zero into each page of
+// their blocks.
+static void test_reserve_beside_users() {
+    std::printf("(2c'') reserve_regions(prefault) leaves the data of others alone\n");
+    const size_t kSize = 200000;
+    std::atomic<bool> stop{false};
+    std::atomic<long> damaged{0}, blocks{0};
+    std::vector<std::thread> ts;
+    for(int i = 0; i < 4; i++)
+        ts.emplace_back([&] {
+            std::vector<unsigned char *> v;
+            while( !stop) {
+                for(int k = 0; (k < 100) && !stop; k++) {
+                    auto *p = static_cast<unsigned char *>(kame_pool_malloc(kSize));
+                    if( !p) break;
+                    std::memset(p, 0x5a, kSize);
+                    v.push_back(p);
+                }
+                for(auto *p : v) {
+                    for(size_t k = 0; k < kSize; k++)
+                        if(p[k] != 0x5a) { ++damaged; break; }
+                    kame_pool_free(p);
+                    ++blocks;
+                }
+                v.clear();
+            }
+        });
+    unsigned made = 0;
+    for(int i = 0; i < 12; i++) {
+        made += kame_pool_reserve_regions(1, /*prefault=*/1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    stop = true;
+    for(auto &t : ts) t.join();
+    std::printf("      (%u regions, %ld blocks, %ld damaged)\n",
+                made, blocks.load(), damaged.load());
+    check(made > 0, "regions were made");
+    check(damaged == 0, "no block was damaged");
 }
 
 // ------------------------------------------------------------------ 2d
@@ -456,6 +537,8 @@ int main() {
     test_deferred_reclaim();
     test_deferred_unmap();
     test_pending_is_bounded();
+    test_drain_beside_frees();
+    test_reserve_beside_users();
     test_mlock_regions();
     test_thp_policy();
     test_os_fail_policy();

@@ -20,7 +20,10 @@
 //       bypass) — usable size stays tight,
 //   (4) the cacheable tier (incl. 100 MB-class spans) STILL warm-reuses
 //       through the cache (the bypass is scoped to > 256 MiB only),
-//   (5) a multithreaded large alloc/free storm stays correct.
+//   (5) a multithreaded large alloc/free storm stays correct,
+//   (6) a size that no object can have is refused.  Until 2026-12-27 the
+//       mapping size wrapped around: malloc(SIZE_MAX) and calloc(SIZE_MAX, 1)
+//       returned a block of a few pages, malloc(SIZE_MAX - 16 MiB) crashed.
 //
 // Pool-only (uses the kame_pool_* C API directly); built when
 // USE_KAME_ALLOCATOR is ON.  kame_pool_malloc_usable_size() returns 0 for
@@ -152,6 +155,33 @@ int main() {
         for(auto &t : ts) t.join();
         CHECK(bad == 0, "MT huge alloc had %d failures", bad.load());
         std::printf("  [%s] MT 8x8 huge allocs\n", bad == 0 ? "ok" : "BAD");
+    }
+
+    // (6) sizes above PTRDIFF_MAX.  volatile: the compiler may know that such
+    //     a call fails.
+    {
+        int bad = 0;
+        const size_t below[] = {0, 20000, 1 * MiB, 16 * MiB, 40 * MiB, SIZE_MAX / 4, SIZE_MAX / 2};
+        for(size_t d : below) {
+            volatile size_t n = SIZE_MAX - d;
+            void *p = kame_pool_malloc(n);
+            void *q = kame_pool_calloc(n, 1);
+            void *a = kame_pool_aligned_alloc(64, n & ~(size_t)63u);
+            void *old = kame_pool_malloc(100000);
+            if(old) std::memset(old, 0x33, 100000);
+            void *r = kame_pool_realloc(old, n);
+            if(p || q || a || r) {
+                ++bad;
+                std::printf("  SIZE_MAX - %zu: malloc %p, calloc %p, aligned_alloc %p, realloc %p\n",
+                            d, p, q, a, r);
+            }
+            if( !r) {  // the old block is still there.
+                if(old && ((uint8_t *)old)[99999] != 0x33) ++bad;
+                kame_pool_free(old);
+            }
+        }
+        CHECK(bad == 0, "%d impossible sizes were not refused", bad);
+        std::printf("  [%s] sizes above PTRDIFF_MAX are refused\n", bad == 0 ? "ok" : "BAD");
     }
 
     std::printf(g_fails == 0 ? "\nPASS\n" : "\nFAIL (%d)\n", g_fails);

@@ -1,3 +1,15 @@
+* Sun Dec 27 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
+- kamepoolalloc (after v1.4.2): three defects fixed, all of them in v1.4.2.
+  * A size close to SIZE_MAX wrapped around: malloc(SIZE_MAX), calloc(SIZE_MAX,
+    1) and an array new that overflows returned a block of a few pages,
+    and malloc(SIZE_MAX - 16 MiB) crashed.  Now they fail, as in libc.
+  * kame_pool_reserve_regions(n, 1) touched the pages of a region that other
+    threads could allocate from already, and wrote zeros into their blocks.
+  * kame_pool_rt_drain() and kame_pool_trim() beside a large free of an
+    ordinary thread: the latter could read a block already unmapped.  Seen only
+    with the window widened for a test.
+  New cases in alloc_huge_test and alloc_rt_thread_test.
+
 * Sat Dec 26 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - kamepoolalloc v1.4.2: the change below, and KAMEPOOLALLOC_DLOPEN_SAFE_TLS
   (Dec 9, opt-in dynamic TLS for a pool compiled into a dlopen()ed module).

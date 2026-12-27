@@ -112,6 +112,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>          // std::memset / std::memcpy
+#include <ctime>            // nanosleep (rt_settle_gate_wait)
 #include <limits>           // (§30) numeric_limits for the realtime-mode preset
 #include <new>              // std::get_new_handler / std::bad_alloc (§18 OOM)
                             // (glibc's `<string.h>` puts them in the
@@ -1314,8 +1315,33 @@ std::atomic<rt_counter_t> g_rt_forced_releases{0};
 //! POPS must be serialised: a Treiber pop has to read `head->next`, and that
 //! word lives in the very page a concurrent popper may already have unmapped
 //! (use-after-unmap → SIGSEGV).  Only poppers take the gate, so a push racing
-//! a pop merely makes the popper's CAS retry against the new head.
+//! a pop merely makes the popper's CAS retry against the new head.  Whoever
+//! takes the whole stack needs it, too.  Not held during a munmap: what has
+//! been popped is the popper's alone.
 std::atomic<bool> g_rt_settle_gate{false};
+
+//! Waits for the gate, which others hold for a few instructions only.
+//! \return false if it stays taken: its holder has been stopped there, or was
+//! another thread of the process that this one was forked from.
+inline bool rt_settle_gate_wait() noexcept {
+	for(unsigned i = 0; g_rt_settle_gate.exchange(true, std::memory_order_acquire); ++i) {
+		if(i < 64u)
+			pause4spin();
+		else if(i < 264u) {
+			// Not a yield: at a realtime priority that would not let a holder
+			// of a lower one run.
+#if defined(__WIN32__) || defined(WINDOWS) || defined(_WIN32)
+			Sleep(1);
+#else
+			struct timespec ts = {0, 50000};
+			nanosleep(&ts, nullptr);
+#endif
+		}
+		else
+			return false;
+	}
+	return true;
+}
 
 
 //! True iff this thread must defer free-path reclaim — either because it was
@@ -4661,8 +4687,7 @@ PoolAllocatorBase::allocate_dedicated_chunk(std::size_t size) noexcept {
 		// freed: back_off tagged 0x80, palloc == the chunk, DEDICATED_SIZE
 		// its actual size, the owner slot 0.  Nothing below would change it,
 		// so hand it back as it is.  The test fails safe: a size_info that
-		// lost the sentinel (reserve_regions' prefault writes byte 0 of every
-		// page of a published region) takes the full re-stamp below.
+		// lost the sentinel takes the full re-stamp below.
 		if(static_cast<std::uint32_t>(*reinterpret_cast<std::uint64_t *>(
 		       cached + ALLOC_CHUNK_HEADER_SIZE_INFO_OFFSET))
 		   == ALLOC_CHUNK_DEDICATED_SIZEINFO)
@@ -7004,7 +7029,7 @@ void PoolAllocatorBase::radix_clear(char *mp) noexcept {
 // both chunk-claim Pass-2 sites.  Returns the new region (== its base)
 // or nullptr on cap-exceeded / mmap failure.
 PoolAllocatorBase::RegionMeta *
-PoolAllocatorBase::mmap_new_region() noexcept {
+PoolAllocatorBase::mmap_new_region(bool prefault) noexcept {
 	// (§75) RT policy gate — BEFORE the count reservation below, so a
 	// refusal cannot leak a region slot.  Failing here is safe: the caller
 	// (`claim_chunk`) propagates nullptr and the allocation degrades to the
@@ -7131,6 +7156,14 @@ PoolAllocatorBase::mmap_new_region() noexcept {
 	rm->claim_bitmap[0].store(BitmapWord(1), std::memory_order_relaxed);
 	rm->has_free.store(1, std::memory_order_relaxed);
 	rm->numa_node = (std::uint16_t)my_node;
+	// Also before publishing: from then on other threads have blocks here, and
+	// a write to every page would damage their data.
+	if(prefault) {
+		volatile char *b = p;
+		for(std::size_t off = ALLOC_PAGE_SIZE; off < mmap_size;
+		    off += ALLOC_PAGE_SIZE)
+			b[off] = 0;
+	}
 	// Publish in the radix (presence) BEFORE the list push so a free of a
 	// chunk in this region can never miss the lookup.
 	radix_insert(p, (uint32_t)KAME_RADIX_POOL);
@@ -7268,17 +7301,7 @@ unsigned
 PoolAllocatorBase::reserve_regions(unsigned n, bool prefault) noexcept {
 	unsigned made = 0;
 	for(unsigned i = 0; i < n; i++) {
-		RegionMeta *rm = mmap_new_region();
-		if( !rm) break;                  // region cap or mmap refusal
-		if(prefault) {
-			// region_meta() is a plain cast, so rm IS the region base.
-			// Skip page 0 (the metadata page, already written above).
-			volatile char *b = reinterpret_cast<volatile char *>(rm);
-			for(std::size_t off = ALLOC_PAGE_SIZE;
-			    off < (std::size_t)ALLOC_MIN_MMAP_SIZE;
-			    off += ALLOC_PAGE_SIZE)
-				b[off] = 0;
-		}
+		if( !mmap_new_region(prefault)) break;   // region cap or mmap refusal
 		made++;
 	}
 	return made;
@@ -8381,10 +8404,16 @@ extern "C" void kame_pool_rt_reset_counters(void) noexcept {
 // very gate that queued them (and so the counters do not tick for our own
 // work).
 static void rt_settle_pending() noexcept {
-	// Copy the node out before unmapping: it LIVES in the page about to go
-	// away.
+	if(g_rt_pending_unmap.load(std::memory_order_relaxed) == nullptr)
+		return;
+	// rt_settle_one_pending() of another thread may be reading the first node.
+	if( !rt_settle_gate_wait())
+		return;                          // left for the next call
 	RtPendingUnmap *head =
 	    g_rt_pending_unmap.exchange(nullptr, std::memory_order_acq_rel);
+	g_rt_settle_gate.store(false, std::memory_order_release);
+	// Copy the node out before unmapping: it LIVES in the page about to go
+	// away.
 	while(head) {
 		RtPendingUnmap cur = *head;
 		g_rt_pending_bytes.fetch_sub(cur.mmap_size, std::memory_order_relaxed);
@@ -8580,6 +8609,11 @@ extern "C" size_t kame_pool_munlock_regions(void) noexcept {
 // thread's TLS after its munmap.
 void *
 PoolAllocatorBase::allocate_large_va(std::size_t size, bool *zeroed) noexcept {
+	// No object can be larger than this, and the sums below would wrap around:
+	// malloc(SIZE_MAX) returned a block of a few pages.  The caller falls
+	// through to libc, which refuses as well and sets errno.
+	if(size > (std::size_t)PTRDIFF_MAX)
+		return nullptr;
 	std::size_t mmap_size =
 	    (size + ALLOC_PAGE_SIZE + ALLOC_PAGE_SIZE - 1u) &
 	    ~(std::size_t)(ALLOC_PAGE_SIZE - 1u);
@@ -8648,20 +8682,17 @@ inline void rt_settle_one_pending() noexcept {
 	if(g_rt_settle_gate.exchange(true, std::memory_order_acquire))
 		return;
 	RtPendingUnmap *head = g_rt_pending_unmap.load(std::memory_order_acquire);
-	while(head) {
-		// Safe: we hold the gate, so no other thread can unmap `head`.
-		RtPendingUnmap *next = head->next;
-		std::size_t sz = head->mmap_size;
-		if(g_rt_pending_unmap.compare_exchange_weak(
-		       head, next, std::memory_order_acq_rel,
-		       std::memory_order_acquire)) {
-			g_rt_pending_bytes.fetch_sub(sz, std::memory_order_relaxed);
-			large_va_raw_unmap(reinterpret_cast<char *>(head), sz);
-			break;
-		}
-		// CAS failed: `head` was reloaded with the current top (a push landed).
-	}
+	// Safe to read *head: we hold the gate, so no other thread can unmap it.
+	// A failed CAS reloads `head` with the current top (a push landed).
+	while(head && !g_rt_pending_unmap.compare_exchange_weak(
+	                  head, head->next, std::memory_order_acq_rel,
+	                  std::memory_order_acquire)) {}
 	g_rt_settle_gate.store(false, std::memory_order_release);
+	if(head) {
+		std::size_t sz = head->mmap_size;
+		g_rt_pending_bytes.fetch_sub(sz, std::memory_order_relaxed);
+		large_va_raw_unmap(reinterpret_cast<char *>(head), sz);
+	}
 }
 
 void
