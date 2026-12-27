@@ -1187,6 +1187,46 @@ static void insert_cycle_by_way_of_shared_node() {
     }
 }
 
+//! Two nodes per level, each with both of the next level below it: 2^24 ways down.
+//! insert() looks for a cycle once per node.  Until 2026-12-27 it went all the ways, for tens of seconds.
+static void insert_above_many_ways() {
+    static const char *const name = "insert a node with many ways down";
+    using clock = std::chrono::steady_clock;
+    enum {DEPTH = 24};
+    for(int variant = 0; variant < 2; ++variant) {
+        Run run{name, 0};
+        run.variant = variant;
+        Sp root = run.node(), top = run.node(), bottom = run.node();
+        std::vector<Sp> above{top};
+        for(int level = 0; level < DEPTH; ++level) {
+            std::vector<Sp> nodes{run.node(), run.node()};
+            for(auto &&parent: above)
+                for(auto &&x: nodes)
+                    parent->insert(x);
+            above = nodes;
+        }
+        for(auto &&parent: above)
+            parent->insert(bottom);
+        if(variant)
+            Snapshot( *top).size();
+        auto start = clock::now();
+        root->insert(top);
+        bool caught = false;
+        try {
+            bottom->insert(top);
+        }
+        catch(const std::invalid_argument &) {
+            caught = true;
+        }
+        const double sec = std::chrono::duration<double>(clock::now() - start).count();
+        run.expect("caught", caught, true);
+        run.expect("in time", sec < 2, true);
+        add(bottom, 1);
+        run.expect("bottom from root", value(root, bottom), 1);
+        run.expect("children of the bottom", Snapshot( *bottom).size(), 0);
+    }
+}
+
 //! A tree of nodes 0, 1, ... with what it should look like. Parents have smaller numbers.
 struct SharedTree {
     explicit SharedTree(int n) : nodes(n), children(n), values(n, 0) {
@@ -1567,7 +1607,7 @@ int main(int argc, char **argv) {
         release_node_inserted_online, put_back_online, insert_online_into_two_parents_at_once, commit_node_inserted_online,
         release_unchanged_node_inserted_online, release_below_node_inserted_online,
         move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle,
-        insert_cycle_by_way_of_shared_node,
+        insert_cycle_by_way_of_shared_node, insert_above_many_ways,
         snapshot_of_shared_nodes, release_shared_node_in_snapshot,
         release_beside_node_inserted_online, release_node_being_released, destroy_former_parent};
     //An argument picks one of them.

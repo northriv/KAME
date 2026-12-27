@@ -65,6 +65,7 @@
 #include "xwaitcell.h"   // XWaitCell — futex-style sleep-slot primitive (Qt-free, header-only)
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <cstdio>
 #include "atomic.h"

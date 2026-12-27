@@ -1453,7 +1453,10 @@ Node<XN>::changedPacket(const Packet &packet) const noexcept {
 }
 template <class XN>
 bool
-Node<XN>::leadsTo(const Packet &packet, const Node &target, const Packet &trpacket) {
+Node<XN>::leadsTo(const Packet &packet, const Node &target, const Packet &trpacket,
+    std::unordered_set<const Node *> &seen) {
+    if(packet.size() && !seen.insert( &packet.node()).second)
+        return false;
     for(int i = 0; i < packet.size(); ++i) {
         const Node &child( *( *packet.subnodes())[i]);
         auto &subpacket = ( *packet.subpackets())[i];
@@ -1461,21 +1464,23 @@ Node<XN>::leadsTo(const Packet &packet, const Node &target, const Packet &trpack
             if( &child == &target)
                 return true;
             auto *changed = child.changedPacket(trpacket);
-            if(leadsTo(changed ? *changed : *subpacket, target, trpacket))
+            if(leadsTo(changed ? *changed : *subpacket, target, trpacket, seen))
                 return true;
         }
-        else if(child.leadsTo(target, trpacket))
+        else if(child.leadsTo(target, trpacket, seen))
             return true;
     }
     return false;
 }
 template <class XN>
 bool
-Node<XN>::leadsTo(const Node &target, const Packet &trpacket) const {
+Node<XN>::leadsTo(const Node &target, const Packet &trpacket, std::unordered_set<const Node *> &seen) const {
     if(this == &target)
         return true;
+    if(seen.count(this))
+        return false;
     if(auto *changed = changedPacket(trpacket))
-        return leadsTo( *changed, target, trpacket);
+        return leadsTo( *changed, target, trpacket, seen);
     local_shared_ptr<Packet> packet;
     {
         scoped_atomic_view<PacketWrapper> wrapper( *m_link);
@@ -1484,7 +1489,7 @@ Node<XN>::leadsTo(const Node &target, const Packet &trpacket) const {
     }
     if( !packet)
         packet = Snapshot<XN>( *this, false).m_packet; //This node only: nothing is bundled.
-    return leadsTo( *packet, target, trpacket);
+    return leadsTo( *packet, target, trpacket, seen);
 }
 
 //=============================================================================
@@ -1510,8 +1515,11 @@ bool
 Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion) {
     ScopedLookupMemoInvalidate<XN> _memo_guard(tr);
     //In a cycle bundle() would go around until the stack ends.
-    if(var->leadsTo( *this, *tr.m_packet))
-        throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
+    {
+        std::unordered_set<const Node *> seen;
+        if(var->leadsTo( *this, *tr.m_packet, seen))
+            throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
+    }
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
     //Two slots for the same linkage could never be bundled: a Snapshot would not end.
     if(packet->size() && (std::find(packet->subnodes()->begin(), packet->subnodes()->end(), var) != packet->subnodes()->end()))

@@ -1510,10 +1510,13 @@ private:
         bool copy_branch, int64_t tr_serial, bool set_missing,
         local_shared_ptr<Packet> *upperpacket, int *index) const;
     //! \return True if \a target is this node or below it, in the lists that the transaction of \a trpacket sees.
+    //! \param[in,out] seen The nodes whose lists have been looked through.  Each is once only:
+    //! with several parents per node, the ways down to it can be too many to follow.
     //! \sa insert().
-    bool leadsTo(const Node &target, const Packet &trpacket) const;
+    bool leadsTo(const Node &target, const Packet &trpacket, std::unordered_set<const Node *> &seen) const;
     //! Same, for the nodes in the list of \a packet.
-    static bool leadsTo(const Packet &packet, const Node &target, const Packet &trpacket);
+    static bool leadsTo(const Packet &packet, const Node &target, const Packet &trpacket,
+        std::unordered_set<const Node *> &seen);
     //! finds the packet of this node, if the transaction of \a packet may have changed its list.
     const Packet *changedPacket(const Packet &packet) const noexcept;
 //	static void fetchSubpackets(std::deque<local_shared_ptr<PacketWrapper> >  &subwrappers,
