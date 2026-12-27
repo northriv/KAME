@@ -37,6 +37,12 @@
 //!
 //! Checked against BOTH agreeing consumers (`fair_mode_blocks_me` and
 //! `i_am_privileged_now` — a divergence leaves per-Linkage stamps stuck).
+//!
+//! An expired stamp does not keep the slot, either: `tag_as_contender` lets a
+//! younger transaction overwrite it.  Until 2026-12-27 the age decided there.  A
+//! NORMAL transaction could not claim privilege then, and was starved by
+//! writers with a ScopedWaitBudget for as long as the older one went on.
+//!
 //! White-box (-fno-access-control): privilege claims are probe-gated and
 //! cannot be planted deterministically through the public API.
 
@@ -51,6 +57,7 @@ public:
         long m_x = 0;
     };
 };
+using Tr = Transactional::Transaction<MyNode>;
 using NC = Transactional::Node<MyNode>::NegotiationCounter;
 using Linkage = Transactional::Node<MyNode>::Linkage;
 
@@ -102,6 +109,48 @@ int main() {
             std::printf("    FAIL%s\n", (blocks != mine)
                 ? " (CONSUMERS DIVERGE - per-Linkage stamps can go stuck)"
                 : "");
+            ++failures;
+        }
+        lk.m_transaction_started_time.store(0);
+    }
+
+    // Who gets the slot.  The other transaction is the older one in each case.
+    struct TagCase {
+        const char *name;
+        int64_t age_us;
+        P       pr;
+        bool privileged;
+        Transactional::Priority mine;
+        int64_t my_age_us;   // 0: has just started.
+        bool want_taken;
+    } tag_cases[] = {
+        { "aged lowprio stamp    -> NORMAL takes it",  kOld,   P::LOW,     true,  Transactional::Priority::NORMAL, 0, true },
+        { "aged lowprio tag      -> NORMAL takes it",  kOld,   P::LOW,     false, Transactional::Priority::NORMAL, 0, true },
+        { "fresh lowprio stamp   -> NORMAL leaves it", kFresh, P::LOW,     true,  Transactional::Priority::NORMAL, 0, false },
+        { "aged NORMAL stamp     -> NORMAL leaves it", kOld,   P::NORMAL,  true,  Transactional::Priority::NORMAL, 0, false },
+        { "aged HIGHEST stamp    -> NORMAL leaves it", kOld,   P::HIGHEST, true,  Transactional::Priority::NORMAL, 0, false },
+        { "aged lowprio stamp    -> new LOWEST takes it", kOld, P::LOW,    true,  Transactional::Priority::LOWEST, 0, true },
+        { "aged lowprio stamp    -> aged LOWEST leaves it", kOld, P::LOW,  true,  Transactional::Priority::LOWEST, kOld / 2, false },
+    };
+    for(const auto &c : tag_cases) {
+        Transactional::ScopedPriority priority(c.mine);
+        Tr tr( *node);
+        if(c.my_age_us) {
+            // Our own start, moved back; the priority and the id stay.
+            tr.drop_tags_n_privilege();
+            const auto us = (NC::cnt_t)(NC::now_us() - c.my_age_us) & NC::STAMP_US_MASK;
+            tr.m_started_time = (tr.m_started_time & ~(NC::cnt_t)NC::STAMP_US_MASK) | us;
+        }
+        NC::cnt_t stamp = reserved(kHolder, c.age_us, c.pr);
+        if( !c.privileged)
+            stamp = NC::strip_kind(stamp);
+        lk.m_transaction_started_time.store(stamp);
+        tr.tag_as_contender(node->m_link);
+        const NC::cnt_t now = lk.m_transaction_started_time.load();
+        const bool taken = NC::stamp_tid(now) == NC::stamp_tid(tr.m_started_time);
+        std::printf("  %-48s taken=%d (want %d)\n", c.name, (int)taken, (int)c.want_taken);
+        if((taken != c.want_taken) || ( !taken && (now != stamp))) {
+            std::printf("    FAIL\n");
             ++failures;
         }
         lk.m_transaction_started_time.store(0);

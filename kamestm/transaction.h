@@ -1851,7 +1851,7 @@ public:
         //                                  from its own start.
         //      Of two that started in the same µs, the smaller tid is the older.
         //
-        // Rules 0 and 0c (priority) and claims_all(), below, come first.
+        // Rules 0 and 0c (priority), expired stamps and claims_all(), below, come first.
         //
         // The window is measured from cur's m_started_time stamp.  Each
         // Linkage slot carries the priv holder's started_time, so any
@@ -1989,6 +1989,14 @@ public:
             } else if(_shield_highest) {
                 detail::count_highest_tag_shield();
                 _preempt = false;
+            } else if(NC::stamp_is_expired_lowprio(cur)
+                      && !NC::stamp_is_expired_lowprio(my_stamp)
+                      && (NC::stamp_tid(cur) != NC::stamp_tid(my_stamp))) {
+                // An expired stamp holds nobody back, so it must not keep the
+                // slot by its age either: we could not claim privilege, and
+                // younger writers with a ScopedWaitBudget would go on
+                // committing before us.  Two expired ones go by age, below.
+                _preempt = true;
             } else if(claims_all()) {
                 // By age alone, without the burst window; also over our own
                 // plain tag.

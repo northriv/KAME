@@ -289,9 +289,9 @@ bool Node<XN>::NegotiationCounter::fair_mode_blocks_me(
     // yet without this check peers would still see the stamp here and
     // yield to a holder that has already conceded — a frozen Linkage
     // nobody can overwrite.  Treating expired stamps as unblocking
-    // lets peers fall through to the ordinary commit CAS, which
-    // clobbers the dead stamp naturally.  NORMAL / HIGHEST stamps
-    // never carry the lowprio bit, so they are never reported expired.
+    // lets peers fall through to the ordinary commit CAS.  That leaves
+    // the stamp there; tag_as_contender() replaces it.  NORMAL / HIGHEST
+    // stamps never carry the lowprio bit, so they are never reported expired.
     // KAME_STM_PRIV_DIAG: one-shot print per expired stamp (TLS-dedup).
     auto report_expired = [](cnt_t stamp) {
 #if KAME_STM_PRIV_DIAG

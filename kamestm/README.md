@@ -157,11 +157,12 @@ disturbing each other.
 * **Tags.**  With `Snapshot::tag_as_contender()` a transaction writes its stamp
   into the slot `m_transaction_started_time` of a linkage: on its own node from
   the start, elsewhere after it has collided there.  As a rule only an older
-  transaction overwrites a tag.  There are three exceptions.  A lower priority
+  transaction overwrites a tag.  There are four exceptions.  A lower priority
   never overwrites a `HIGHEST` tag, however old it is itself.  `HIGHEST` takes
   over the privileged stamp of a lower priority that it has been stuck behind
   for 100 µs (`KAME_STM_PREEMPT_WINDOW_US`).  And for the first 100 µs of its
-  life, a transaction with privilege goes before an older one without.
+  life, a transaction with privilege goes before an older one without.  The
+  fourth is an expired stamp, see below.
 * **Waiting.**  A plain tag makes a younger transaction wait for a time that
   grows with the difference in age.  It backs off, then **parks** on a timed
   wait-on-address (`XWaitCell`, mutex-less on macOS and Linux; see
@@ -175,8 +176,10 @@ disturbing each other.
   *before* it reads it, as a `HIGHEST` transaction does from the start on nearly
   all of them.
 * **Expiry.**  Only the privilege of the low priorities (`LOWEST`,
-  `UI_DEFERRABLE`, `SCRIPTING`) expires, after about 50 ms.  That of `NORMAL` and
-  `HIGHEST`, which measurement and drivers use, never does.
+  `UI_DEFERRABLE`, `SCRIPTING`) expires, about 50 ms after its transaction
+  started.  Any transaction whose own stamp has not expired may then overwrite
+  the stamp.  That of `NORMAL` and `HIGHEST`, which measurement and drivers use,
+  never expires.
 * **Release.**  `drop_tags_n_privilege()` clears a transaction's own stamps, by
   CAS: at the commit, in `~Transaction()`, and when a stand-alone `Snapshot`
   is complete.
