@@ -148,9 +148,9 @@ public:
     //! Removes a hard link to \a var from the list, NodeList.
     //! \return True if succeeded.  Otherwise \a tr can not be committed any more; see insert().
     //! \throw std::invalid_argument if \a tr itself has inserted \a var here online and has
-    //!     changed it (tr[*var] of a non-const \a tr counts as a change), or has inserted a node above
-    //!     \a var online.  Commit before releasing it.  The latter is no exception if \a tr has the
-    //!     packet of \a var at another place, as when \a var was below the root of \a tr before.
+    //!     changed it (tr[*var] of a non-const \a tr counts as a change), or if the packet of \a var
+    //!     has come into this node with a node above that \a tr has inserted online: it is here now,
+    //!     and was not when \a tr took its Snapshot.  Commit before releasing it.
     //! \sa insert(), releaseAll(), swap().
     bool release(Transaction<XN> &tr, const shared_ptr<XN> &var);
     //! Removes a hard link to \a var from the list, NodeList.

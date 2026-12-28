@@ -21,13 +21,7 @@ instead (theorem 12).
 [What is guaranteed](../../README.md#what-is-guaranteed-from-92-beta-on) sums up what follows from them, and under
 which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
-Versions up to 88d6ce369 differ from the model in one place: a transaction inserts a node `B` online, and then releases a
-child `C` that `B`, or a node below it, already had.  If the packet of `C` is in the slot of the parent that it is released
-from, this is an exception in the model.  (If the packet is elsewhere in the tree of the transaction and that slot is null,
-as when `C` has been a child of the root all along, the release succeeds, in the model and in the C++.)  The C++ read the
-wrapper of `C` before it threw.  That read can fail if another thread takes a reference at the same moment, and then
-`release()` returned `false`, which leads to a retry.  The exception only came later; no wrong value was seen.  From
-76471ca08 on, the C++ throws before the read.
+Versions up to 88d6ce369 differ from the model in one place, which is described at the end of section 1.
 
 Lean checks the proofs.  What it cannot check is
 
@@ -91,6 +85,23 @@ Three things to look at closely:
 - Between step (4) of an online insertion and the last commit, the child's wrapper names a parent that does not
   list the child.  Whoever takes the child out of there must give the parent a new packet all the same.
   Otherwise the last commit would not notice (H and M in section 4).
+
+**When `release()` ends at once with an exception.**  To release a child `C` from a parent `P` that lists it is an
+exception, without a commit in the middle, if all of these hold (the case `release` of `edit`; the C++ checks the same):
+
+- the slot of `P` has the packet of `C` now,
+- in the `Snapshot` of this attempt, the slot of `P` did not have it, and
+- this attempt has not inserted `C` into `P` online.
+
+So it is if the packet of `C` has come in with a node above it that was inserted online: `B` is inserted online into the
+root `R`, and a child that `B` already had is released from `B` (`P` is `B`).  To be below a node inserted online is not
+enough.  If `C` has been a child of `R` as well all along, its packet is in the slot of `R`, and that of `P` is null.  If `P`
+has been a child of `R` as well all along, the packet of `C` was in the slot of `P` in the `Snapshot`.  In both cases the
+release succeeds, unless another thread gets in the way.
+
+In versions up to 88d6ce369, the C++ read the wrapper of `C` before it threw this exception.  That read can fail if another
+thread takes a reference at the same moment, and then `release()` returned `false`, which leads to a retry.  The exception
+only came later; no wrong value was seen.  From 76471ca08 on, the C++ throws before the read.
 
 ## 2. The theorems
 
@@ -346,8 +357,8 @@ Some limitations are no defects, but good to know:
 - A node that a transaction has released cannot be accessed in it even if inserted again online, until the
   commit.
 - A node that a transaction has inserted online and changed can be released only after the commit
-  (`std::invalid_argument`).  So can a node below one inserted online, changed or not, if its packet is in the slot of the
-  parent that it is released from.
+  (`std::invalid_argument`).  So can a child whose packet has come in with a node above it that was inserted online,
+  changed or not (the exact condition is at the end of section 1).
 - `Snapshot(node, shot)`, the part of a larger snapshot, may lack a child that has another parent outside that part
   ([Limits](../../README.md#limits)).  The theorems are about snapshots taken from a node itself.
 
