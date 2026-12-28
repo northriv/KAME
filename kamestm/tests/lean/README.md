@@ -21,10 +21,13 @@ instead (theorem 12).
 [What is guaranteed](../../README.md#what-is-guaranteed-from-92-beta-on) sums up what follows from them, and under
 which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
-Versions up to 88d6ce369 differ from the model in one place.  Releasing a node below one that the transaction has
-inserted online is an exception in the model.  The C++ read the wrapper of the released node before it threw.  That read
-can fail if another thread takes a reference at the same moment, and then `release()` returned `false`, which leads to
-a retry.  The exception only came later; no wrong value was seen.  Since 2026-12-28, the C++ throws before the read.
+Versions up to 88d6ce369 differ from the model in one place: a transaction inserts a node `B` online, and then releases a
+child `C` that `B`, or a node below it, already had.  If the packet of `C` is in the slot of the parent that it is released
+from, this is an exception in the model.  (If the packet is elsewhere in the tree of the transaction and that slot is null,
+as when `C` has been a child of the root all along, the release succeeds, in the model and in the C++.)  The C++ read the
+wrapper of `C` before it threw.  That read can fail if another thread takes a reference at the same moment, and then
+`release()` returned `false`, which leads to a retry.  The exception only came later; no wrong value was seen.  From
+76471ca08 on, the C++ throws before the read.
 
 Lean checks the proofs.  What it cannot check is
 
@@ -165,8 +168,10 @@ those steps.  The end (`Over`) is a commit that succeeded, or any other step tha
 
 - `idle_why`: a step that leads to `idle` is a commit, or a loss, which writes nothing to shared memory, or an exception
   as above.  A loss is never one of the other two.
-- `lost_iff`: a step that leads to `idle` is a loss if and only if it would write nothing and lead to `idle` whatever the
-  rest of the changes were.
+- `lost_iff`: a step that leads to `idle` is a loss if and only if, whatever the rest of the changes were, it would write
+  nothing, lead to `idle`, and have the event `.silent`, i.e. neither take the `Snapshot` nor be the last commit.  The
+  event matters: a step that takes the `Snapshot` can end with an exception at once, as when the transaction releases a
+  node that is not a child.  That step writes nothing either, but it is not a loss.
 
 `idle_why` alone does not show that the list is right: it can still hold if some exceptions are listed as losses.  The
 condition in `lost_iff` does not mention `Lost`, so the list follows from the definition of the steps alone, and there is no
@@ -340,8 +345,9 @@ Some limitations are no defects, but good to know:
   the commit are right.
 - A node that a transaction has released cannot be accessed in it even if inserted again online, until the
   commit.
-- A node that a transaction has inserted online and changed, or any node below it, can be released only after
-  the commit (`std::invalid_argument`).
+- A node that a transaction has inserted online and changed can be released only after the commit
+  (`std::invalid_argument`).  So can a node below one inserted online, changed or not, if its packet is in the slot of the
+  parent that it is released from.
 - `Snapshot(node, shot)`, the part of a larger snapshot, may lack a child that has another parent outside that part
   ([Limits](../../README.md#limits)).  The theorems are about snapshots taken from a node itself.
 

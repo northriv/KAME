@@ -59,8 +59,9 @@
 //!     is abandoned: an assertion failed, and with NDEBUG the change stayed.
 //! (K) One transaction inserts the node into two parents: it had two packets in it,
 //!     and one of two writes was lost.
-//! (L) As (I), for a child of the node inserted.  Always an exception, since 2026-12-28
-//!     also at a moment when others hold references to the child's wrapper.
+//! (L) As (I), for a child of the node inserted.  Now an exception, also without a write, if
+//!     the child's packet is in the node inserted; since 2026-12-28 also at a moment when
+//!     others hold references to the child's wrapper.
 //! (M) While a transaction inserts the node, somebody commits to the node by itself.
 //!     Both succeeded, and the write of the latter was lost.
 //!

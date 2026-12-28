@@ -627,10 +627,12 @@ theorem withOps_self (pc : Pc n α) : ∃ ops, withOps ops pc = pc := by
 
 theorem mem_set_ne {m : Mem n α} {a x} : m.set a x ≠ m := fun h => Nat.succ_ne_self _ (congrArg Mem.next h)
 
-/-- **A loss is a step that leads to `idle` and writes nothing, whatever the rest of the changes is.**  `Lost` is not on the
-right side, so for the steps that lead to `idle` the list follows from the definition of the steps alone: with an
-exception counted as a loss, or with a loss left out, this theorem fails.  It speaks only of steps that the model has.
-That the model has all that the C++ does is for people to compare. -/
+/-- **A loss is a step that leads to `idle`, writes nothing, and is neither a `Snapshot` nor a commit (`.silent`), whatever
+the rest of the changes is.**  `.silent` is needed: a step that takes the `Snapshot` and ends with an exception at once also
+leads to `idle` and writes nothing.  `Lost` is not on the right side, so for the steps that lead to `idle` the list
+follows from the definition of the steps alone: with an exception counted as a loss, or with a loss left out, this
+theorem fails.  It speaks only of steps that the model has.  That the model has all that the C++ does is for people to
+compare. -/
 theorem lost_iff {m m' : Mem n α} {pc : Pc n α} {ch e} {tx : Tx n α} (h : step m pc ch = some (m', .idle, e)) (ht : pc.tx = some tx) :
     Lost m pc ch ↔ ∀ ops, step m (withOps ops pc) ch = some (m, .idle, .silent) := by
   constructor
