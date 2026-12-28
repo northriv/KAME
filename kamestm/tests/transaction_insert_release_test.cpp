@@ -59,7 +59,8 @@
 //!     is abandoned: an assertion failed, and with NDEBUG the change stayed.
 //! (K) One transaction inserts the node into two parents: it had two packets in it,
 //!     and one of two writes was lost.
-//! (L) As (I), for a child of the node inserted.  Always an exception.
+//! (L) As (I), for a child of the node inserted.  Always an exception, since 2026-12-28
+//!     also at a moment when others hold references to the child's wrapper.
 //! (M) While a transaction inserts the node, somebody commits to the node by itself.
 //!     Both succeeded, and the write of the latter was lost.
 //!
@@ -800,6 +801,43 @@ static void release_below_node_inserted_online() {
         run.expect("child", value(child, child), 0);
         run.expect("child from added", value(added, child), 0);
     });
+}
+//! Takes references until one more weak read of \a target fails.
+template <class T>
+static auto occupy(atomic_shared_ptr<T> &target) {
+    using View = scoped_atomic_view<T>;
+    std::vector<std::unique_ptr<View>> views;
+    do
+        views.push_back(std::make_unique<View>(target, ~0u, true));
+    while(views.back()->acquire_succeeded());
+    return views;
+}
+//! The exception of (L) does not wait for the readers of the child.  It was thrown after
+//! a read of the child's wrapper that may fail, and then release() returned false.
+static void release_below_node_inserted_online_and_read() {
+    Sp root = make(), added = make(), child = make();
+    added->insert(child);
+    bool thrown = false, released = false;
+    {
+        Transaction tr( *root);
+        bool inserted = root->insert(tr, added, true);
+        auto readers = occupy( *child->m_link);
+        try {
+            released = added->release(tr, child);
+        }
+        catch (const std::invalid_argument &) {
+            thrown = true;
+        }
+        if( !inserted || !thrown || released) {
+            fprintf(stderr, "insert online, release below it while others read: inserted %d, thrown %d, released %d\n",
+                (int)inserted, (int)thrown, (int)released);
+            ++s_failures;
+        }
+    }
+    if(value(added, child) != 0) {
+        fprintf(stderr, "insert online, release below it while others read: the child is lost\n");
+        ++s_failures;
+    }
 }
 //! (J) A node with a new child is released and put back online.
 static void put_back_online() {
@@ -1606,6 +1644,7 @@ int main(int argc, char **argv) {
         abandoned_release, put_back_missing, write_after_insert_online, insert_online_twice, insert_online_too_late, insert_online_into_two_parents,
         release_node_inserted_online, put_back_online, insert_online_into_two_parents_at_once, commit_node_inserted_online,
         release_unchanged_node_inserted_online, release_below_node_inserted_online,
+        release_below_node_inserted_online_and_read,
         move_and_write, release_beside_hard_link, insert_listed_node, insert_cycle,
         insert_cycle_by_way_of_shared_node, insert_above_many_ways,
         snapshot_of_shared_nodes, release_shared_node_in_snapshot,

@@ -1667,6 +1667,10 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                 //the commitment.
                 Node *old_parent = nullptr;
                 inserted_online = !var->reverseLookup(tr.m_oldpacket, false, 0, false, &old_parent) || (old_parent != this);
+                //Before the read below, which fails if somebody else reads \a var
+                //at that moment: another try would end here all the same.
+                if(inserted_online && !tr.hasInsertedOnline( *this, *var))
+                    throw std::invalid_argument("release(): this transaction has inserted a node above it online.");
                 tr.claim_to_look(var->m_link);
                 nullsubwrapper = scoped_atomic_view<PacketWrapper>(
                     *var->m_link,
@@ -1680,8 +1684,6 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                     //nothing hides the packet of \a var until the commitment.
                     //Even if \a var has the same packet: it may be what the release() of
                     //another transaction has left there, and is about to replace.
-                    if( !tr.hasInsertedOnline( *this, *var))
-                        throw std::invalid_argument("release(): this transaction has inserted a node above it online.");
                     //No need to leave the packet if \a var has it already, i.e. inserted
                     //here and not changed since.  Whoever takes it from there renews this
                     //node, and commit() fails.

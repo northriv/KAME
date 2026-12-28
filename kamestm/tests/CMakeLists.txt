@@ -432,8 +432,10 @@ add_test(NAME transaction_listener_test COMMAND transaction_listener_test)
 
 # insert() and release() against a bundle() or a commit that another thread
 # runs in the middle of them: no update is lost, and nothing uncommitted shows.
+# White-box: one scenario takes all local references that a Linkage has room for.
 if(TARGET transaction_insert_release_test)
     add_test(NAME transaction_insert_release_test COMMAND transaction_insert_release_test)
+    target_compile_options(transaction_insert_release_test PRIVATE -fno-access-control)
 endif()
 
 # A transaction into which another thread cuts each time ends: after many
