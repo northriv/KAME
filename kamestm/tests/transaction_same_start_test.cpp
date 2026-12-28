@@ -36,6 +36,7 @@
 #include "transaction.h"
 #include "transaction_impl.h"
 #include <cstdio>
+#include <type_traits>
 
 class MyNode : public Transactional::Node<MyNode> {
 public:
@@ -45,6 +46,15 @@ public:
 };
 typedef Transactional::Transaction<MyNode> Tr;
 using NC = Transactional::Node<MyNode>::NegotiationCounter;
+
+// Wait budgets and round deadlines are absolute times on this clock, in
+// int64_t.  Where the stamp is 32 bits (KAME_STM_COMPACT_STATE: i386/i486,
+// ARMv5/v6, RV32, MIPS32) it once returned that type: from 35.8 min after boot
+// on it read below every budget, none ran out, and transaction_insert_release_
+// test hung -- only on a machine up that long.  To try a test on one just
+// booted: unshare --time --monotonic 7200 --fork <test>.
+static_assert(std::is_same<decltype(NC::now_us()), int64_t>::value,
+              "budgets and deadlines need the 64-bit clock");
 
 static int s_failures = 0;
 static void check(bool ok, const char *what) {

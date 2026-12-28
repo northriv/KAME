@@ -432,7 +432,15 @@ private:
         //! Monotonic µs counter. Uses steady_clock (not wall-clock
         //! gettimeofday), so the µs since boot normally fit in the 44-bit
         //! STAMP_US_BITS (~0.56 yr); beyond that the differences still hold.
-        static cnt_t now_us() noexcept {
+        //! 64-bit even where cnt_t is 32 (KAME_STM_COMPACT_STATE): wait
+        //! budgets, round deadlines and leases are absolute times on this
+        //! clock, held in int64_t.  A stamp takes its low bits only
+        //! (pack_stamp(), diff_us() mask them).  Returning cnt_t, it read
+        //! below every deadline from 35.8 min after boot on, there: a budget
+        //! never ran out, ScopedWaitBudget(0) slept behind a frozen peer for
+        //! good, and a round begun just before the 32-bit value wrapped had a
+        //! deadline it could never reach.
+        static int64_t now_us() noexcept {
             return std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
         }

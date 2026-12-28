@@ -26,6 +26,18 @@
   (large_owns()); any other one in the slot goes to libc.
   New test alloc_large_stray_test: it places a mapping in that rest of a slot
   itself, so without the fix it fails the same on LP64 and ILP32.
+- kamestm: on a target without a lock-free 64-bit atomic
+  (KAME_STM_COMPACT_STATE: i386/i486, ARMv5/v6, RV32, MIPS32), a wait budget
+  stopped working 35.8 min after boot.  NegotiationCounter::now_us() returned
+  the 32-bit stamp type, and from then on it read below every budget, which
+  is an absolute 64-bit time.  No budget ran out, and a ScopedWaitBudget(0)
+  -- "never wait" -- slept behind its peer; with the peer waiting for it, both
+  stopped for good (transaction_insert_release_test hung, and
+  transaction_wait_budget_test failed its limits).  A round begun just before
+  the 32-bit value wrapped had a deadline it could never reach, and slept
+  until its blocker left.  now_us() is 64-bit now; a stamp still takes only
+  its low bits, and nothing changes where the stamp is 64 bits.  To test
+  without waiting 36 min: unshare --time --monotonic 7200 --fork <test>.
 
 * Sun Dec 27 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - kamepoolalloc (after v1.4.2): three defects fixed, all of them in v1.4.2.
