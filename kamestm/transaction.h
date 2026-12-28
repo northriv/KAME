@@ -1707,8 +1707,11 @@ public:
     //! True iff this Snapshot directly contains the node \a lower as a child
     //! of its target (i.e. \a lower appears in the target's `NodeList`).
     //!
-    //! **The recommended O(1) containment predicate** for "is this node in
-    //! the snapshot's coverage?" — use it INSTEAD OF
+    //! A projected `Snapshot(parent, whole)` can list a shared child whose payload
+    //! is stored on another branch. Read its value from the original full snapshot
+    //! (see README, Limits).
+    //!
+    //! To test direct-child membership, prefer this check to
     //! `try { shot.at(\a lower); } catch(NodeNotFoundError&) {}`.  The
     //! try/catch idiom (1) does an exception-driven walk for a fast-path
     //! question, and (2) an inner catch silently masks any
@@ -1720,7 +1723,7 @@ public:
     //! teardown races where `list->release(node)` must be skipped after
     //! the list already cleared it at shutdown):
     //! @code
-    //!     // Skip nodes the firing snapshot no longer covers.
+    //!     // Here shot was taken directly on the parent.
     //!     if(!shot.isUpperOf(*node)) return;
     //!     ... use shot[*node] safely ...
     //!
