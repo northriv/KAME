@@ -187,7 +187,7 @@ theorem plain_over {tx : Tx n α} (hp : Plain tx) {L L1 : Live n α} {ch e} (hb 
   · exact h
   rw [h1] at hs
   rcases idle_why hs h2 with h | h | ⟨_, h⟩
-  · exact h
+  · exact h.2
   · exact absurd h.1 h3
   exfalso
   have hb := hb h2

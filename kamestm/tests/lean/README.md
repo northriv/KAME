@@ -21,6 +21,10 @@ instead (theorem 12).
 [What is guaranteed](../../README.md#what-is-guaranteed-from-92-beta-on) sums up what follows from them, and under
 which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
+Versions up to 88d6ce369 differ from the model in one place.  Releasing a node below one that the transaction has
+inserted online is an exception in the model.  The C++ read the wrapper of the released node before it threw.  That read
+can fail if another thread takes a reference at the same moment, and then `release()` returned `false`, which leads to
+a retry.  The exception only came later; no wrong value was seen.  Since 2026-12-28, the C++ throws before the read.
 
 Lean checks the proofs.  What it cannot check is
 
@@ -149,16 +153,25 @@ Theorems 10 to 12 are about other threads that go on for ever.
 13. `again_ends`: any transaction that a thread alone repeats ends after a finite number of steps, with a commit
     or an exception, whatever `release()`s and online insertions it has.  It does not lose for ever.
 
-An exception means that the transaction cannot go on because of what it does itself, however often it
-is tried: a path that leads nowhere, inserting a node twice into one parent, releasing a node that it has
-inserted online and changed, and so on.  In the last case the C++ throws after a commit in the middle has succeeded;
-if that commit is lost, it is not an exception.
+An exception means that the transaction cannot go on with the rest of its changes, given what this attempt has read: a
+path that leads nowhere, inserting a node twice into one parent, releasing a node that it has inserted online and
+changed, and so on.  In the last case the C++ throws after a commit in the middle has succeeded; if that commit is lost,
+it is not an exception.  After another thread has changed something, the same transaction may succeed: releasing a node
+that is not a child is an exception, but not once somebody has inserted it.
 
 A step that loses to another thread, and so leads back to the beginning of the attempt, is not an end.  `Lost` lists
-those steps.  The end (`Over`) is a commit that succeeded, or any other step that leads to `idle`.  `idle_why`
-(`KameLive/Local.lean`) proves that the list is right, so there is no need to hold it beside the C++: a step that leads
-to `idle` is a commit, or a loss, which changes nothing in shared memory, or an exception as above.  With any of 11
-changes to the list, that proof fails.
+those steps.  The end (`Over`) is a commit that succeeded, or any other step that leads to `idle`.  Two theorems in
+`KameLive/Local.lean` are about this list:
+
+- `idle_why`: a step that leads to `idle` is a commit, or a loss, which writes nothing to shared memory, or an exception
+  as above.  A loss is never one of the other two.
+- `lost_iff`: a step that leads to `idle` is a loss if and only if it would write nothing and lead to `idle` whatever the
+  rest of the changes were.
+
+`idle_why` alone does not show that the list is right: it can still hold if some exceptions are listed as losses.  The
+condition in `lost_iff` does not mention `Lost`, so the list follows from the definition of the steps alone, and there is no
+need to hold it beside the C++.  Both speak only of steps that the model has.  Whether the model has all that the C++ does
+is for a person to check.
 
 The definition was corrected twice on 2026-12-28.  The first did not look at which step was taken, and counted some
 losses as ends in transactions with `release()` or online insertion.  For those, 11 and 12 said less than is written

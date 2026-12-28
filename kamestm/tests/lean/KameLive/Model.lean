@@ -241,7 +241,8 @@ def Sound (w : World n α) : Tx n α → Prop
 
 /-- A step that loses to another thread, and leads to a retry: one that failed (`.fail`), or one whose CAS or read met
 something that had been replaced.  In the C++, this is where `commit()`, `insert()` and `release()` return `false`.  `m`
-is shared memory before the step.  It says nothing about steps that do not lead to `idle`. -/
+is shared memory before the step.  It says nothing about steps that do not lead to `idle`.  For those that do,
+`lost_iff` (`Local.lean`) proves that this list follows from the definition of the steps alone. -/
 def Lost (m : Mem n α) : Pc n α → Choice n α → Prop
   | _, .fail => True
   -- commit, also in the middle: the packet of the root is not that of the `Snapshot`.  `SingleTransaction` compares only the payload
