@@ -127,7 +127,8 @@ def collided (L : Live n α) (why : Why n α) (es : List (Entry n α)) : Bool :=
   | .online tx j => (L.mem.link j.c).content.parent ≠ some (dest tx.node j.path) && hit L.tag j.c es false
   | _ => false
 
-/-- How the serials and `num_detached` change with the step.  `pc'` is the place after it. -/
+/-- How the serials and `num_detached` change with the step.  `m'` and `pc'` are shared memory and the place after it.
+`ser` changes only when a wrapper is written (`ser_written`), and `m'.next = L.mem.next` means that none was. -/
 def tick (L : Live n α) (ch : Choice n α) (m' : Mem n α) (pc' : Pc n α) : Live n α :=
   -- on return from a `bundle()`, its `num_detached_org` goes, too.  `COLLIDED` is used only just after the return
   -- from `unbundle()`
@@ -141,7 +142,7 @@ def tick (L : Live n α) (ch : Choice n α) (m' : Mem n α) (pc' : Pc n α) : Li
     | _, _ => L'
   match L.pc, ch with
   | .enter _ _ x _, _ => if Pc.depth L.pc < Pc.depth pc' then                 -- entered `bundle(x)`
-      { L' with ser := upd L.ser x L.me, marks := L.moved :: L.marks, passes := L.passes + 1 } else L'
+      { L' with ser := if m'.next = L.mem.next then L.ser else upd L.ser x L.me, marks := L.moved :: L.marks, passes := L.passes + 1 } else L'
   | .collect _ _ F, .ok => { L' with ser := upd L.ser F.node L.me }          -- Phase 2
   | .phase3 .., .child c => { L' with ser := upd L.ser c L.me }              -- Phase 3
   | .phase3 .., .other => { L' with marks := L.moved :: L.marks.tail, passes := L.passes + 1 }
@@ -156,9 +157,9 @@ def tick (L : Live n α) (ch : Choice n α) (m' : Mem n α) (pc' : Pc n α) : Li
       | _ => L'
   | .commit tx .., .ok => match pc' with
     | .climb .. => L'
-    | _ => { L' with ser := upd L.ser tx.node L.me }
-  | .unload _ _ u, .ok => { L' with ser := upd L.ser u.c L.fresh, fresh := L.fresh + 1 }
-  | .attach _ j _ _, .ok => { L' with ser := upd L.ser j.c L.me }
+    | _ => if m'.next = L.mem.next then L' else { L' with ser := upd L.ser tx.node L.me }
+  | .unload _ _ u, .ok => if m'.next = L.mem.next then L' else { L' with ser := upd L.ser u.c L.fresh, fresh := L.fresh + 1 }
+  | .attach _ j _ _, .ok => if m'.next = L.mem.next then L' else { L' with ser := upd L.ser j.c L.me }
   | .snapshot _, _ => { L' with me := L.fresh, fresh := L.fresh + 1, moved := 0, marks := [] }   -- a new attempt
   | _, _ => L'
 
@@ -170,6 +171,10 @@ def next (ord : Fin n → List (Fin n)) (L : Live n α) : Option (Live n α × E
   | _ => match step L.mem L.pc (choose ord L) with
     | some (m', pc', e) => some (tick L (choose ord L) m' pc', e)
     | none => (step L.mem L.pc .fail).map fun (m', pc', e) => (tick L .fail m' pc', e)
+
+/-- The step that `next` makes: `choose`, or `.fail` if that one is not possible. -/
+def hand (ord : Fin n → List (Fin n)) (L : Live n α) : Choice n α :=
+  if (step L.mem L.pc (choose ord L)).isSome then choose ord L else .fail
 
 /-- Up to `i` steps.  Stops where it cannot move, or at the end (`idle`). -/
 def run (ord : Fin n → List (Fin n)) : Nat → Live n α → Live n α × Nat
@@ -203,12 +208,15 @@ structure All (n k : Nat) (α : Type) extends Shared n α where
 /-- What thread `t` sees. -/
 def All.at {k : Nat} (s : All n k α) (t : Fin k) : Live n α := { toShared := s.toShared, toTh := s.th t }
 
-/-- Thread `t` makes one step, any that `KameDag` allows.  The serials and `num_detached` change as `tick` says.
-Whether it is `COLLIDED` (`b`) is free, too: the C++ decides by wrappers that it has read a little before, and if
-another thread has replaced them since, the answer may differ from that of `tick`. -/
-def LStep {k : Nat} (t : Fin k) (s : All n k α) (e : Event n α) (s' : All n k α) : Prop :=
-  ∃ ch m' pc' b, step s.mem (s.th t).pc ch = some (m', pc', e) ∧
+/-- Thread `t` makes the step `ch`.  The serials and `num_detached` change as `tick` says.
+Whether it is `COLLIDED` (`b`) is free: the C++ decides by wrappers that it has read a little before, and if another
+thread has replaced them since, the answer may differ from that of `tick`. -/
+def LStepBy {k : Nat} (ch : Choice n α) (t : Fin k) (s : All n k α) (e : Event n α) (s' : All n k α) : Prop :=
+  ∃ m' pc' b, step s.mem (s.th t).pc ch = some (m', pc', e) ∧
     s' = { toShared := (tick (s.at t) ch m' pc').toShared, th := upd s.th t { (tick (s.at t) ch m' pc').toTh with col := b } }
+
+/-- Thread `t` makes one step, any that `KameDag` allows. -/
+def LStep {k : Nat} (t : Fin k) (s : All n k α) (e : Event n α) (s' : All n k α) : Prop := ∃ ch, LStepBy ch t s e s'
 
 /-- The beginning (`KameDag.init`).  Every thread is `idle`. -/
 def All.init (k : Nat) (v : Fin n → α) (K : Fin n → Fin n → Bool) : All n k α :=
@@ -232,9 +240,9 @@ def Sound (w : World n α) : Tx n α → Prop
   | .single _ _ => True
 
 /-- Was the step that led to `idle` without a commit an exception of the C++?  `m` is shared memory before the step.
-If not, the commit was lost to another thread.  It is an exception if the transaction cannot go on because of what it
-does itself: the path leads nowhere, the node to insert is a child already, the node to write to cannot be seen, a
-node that it has inserted online and changed is released, and so on (where `edit` returns `idle`). -/
+`Went` checks separately that the step did not lose.  It is an exception if the transaction cannot go on because of
+what it does itself: the path leads nowhere, the node to insert is a child already, the node to write to cannot be
+seen, a node that it has inserted online and changed is released, and so on (where `edit` returns `idle`). -/
 def Threw (m : Mem n α) : Pc n α → Event n α → Prop
   -- has the `Snapshot`, and went on to the changes at once
   | _, .snapshot _ _ => True
@@ -254,9 +262,18 @@ def Threw (m : Mem n α) : Pc n α → Event n α → Prop
   | .gather tx j, _ => (∃ s, j.old.slot j.path j.c = .pkt s) ∨ (m.link j.c).content ≠ .ref (dest tx.node j.path) none
   | _, _ => False
 
-/-- The step that ends `tx`: the commit succeeded, or an exception led from inside `tx` to `idle`. -/
-def Over (tx : Tx n α) (L : Live n α) (e : Event n α) (L1 : Live n α) : Prop :=
-  e = .commit tx ∨ (L1.pc = .idle ∧ L.pc.tx = some tx ∧ Threw L.mem L.pc e)
+/-- Not a step that lost to another thread and leads to a retry.  Those are a CAS or a read that failed (`.fail`), and a
+commit in the middle of an online insertion whose CAS did not hold.  If it does hold, it does not lead to `idle`, so
+only the step that skips that commit (`.collide`) is left.  For the other commits, `unload` and `attach`, `Threw` sees
+to it that the CAS held. -/
+def Went : Pc n α → Choice n α → Prop
+  | .commit _ _ _ (.online _), ch => ch = .collide
+  | _, ch => ch ≠ .fail
+
+/-- The step that ends `tx`: the commit succeeded, or an exception led from inside `tx` to `idle`.  A step that lost and
+led back to `idle` is not an end. -/
+def Over (tx : Tx n α) (L : Live n α) (ch : Choice n α) (e : Event n α) (L1 : Live n α) : Prop :=
+  e = .commit tx ∨ (L1.pc = .idle ∧ L.pc.tx = some tx ∧ Went L.pc ch ∧ Threw L.mem L.pc e)
 
 /-! ## When the other threads go on -/
 
@@ -295,14 +312,15 @@ def reps (ord : Fin n → List (Fin n)) (tx : Tx n α) : Nat → Live n α → L
     | some (L1, _) => reps ord tx i L1
     | none => L
 
-/-- A run that goes on for ever: `r i` is the state after `i` steps, `who i` the thread that moves next, and `ev i`
-the event of that step. -/
+/-- A run that goes on for ever: `r i` is the state after `i` steps, `who i` the thread that moves next, `ch i` the step
+it chooses, and `ev i` the event of that step. -/
 structure History (k : Nat) (v : Fin n → α) (K : Fin n → Fin n → Bool) where
   r : Nat → All n k α
   who : Nat → Fin k
+  ch : Nat → Choice n α
   ev : Nat → Event n α
   start : r 0 = .init k v K
-  step : ∀ i, LStep (who i) (r i) (ev i) (r (i + 1))
+  step : ∀ i, LStepBy (ch i) (who i) (r i) (ev i) (r (i + 1))
 
 section
 variable {k : Nat} {v : Fin n → α} {K : Fin n → Fin n → Bool} (H : History k v K)
@@ -327,14 +345,15 @@ def History.Calm (ord : Fin n → List (Fin n)) (t : Fin k) (i : Nat) : Prop :=
 /-- From step `i0` on, `t` repeats `tx`.  While nobody interferes (`Calm`), it takes the steps `loop` of the C++.
 Just after another thread has written to a node that it looks at, any step that `KameDag` allows will do (`LStep`). -/
 def History.Loops (ord : Fin n → List (Fin n)) (t : Fin k) (tx : Tx n α) (i0 : Nat) : Prop :=
-  ∀ i, i0 ≤ i → H.who i = t → H.Calm ord t i → loop ord tx ((H.r i).at t) = some ((H.r (i + 1)).at t, H.ev i)
+  ∀ i, i0 ≤ i → H.who i = t → H.Calm ord t i → loop ord tx ((H.r i).at t) = some ((H.r (i + 1)).at t, H.ev i) ∧
+    (((H.r i).th t).pc ≠ .idle → H.ch i = hand ord ((H.r i).at t))
 
 /-- After step `i0`, `t` succeeds in committing `tx`. -/
 def History.Commits (t : Fin k) (tx : Tx n α) (i0 : Nat) : Prop := ∃ i, i0 ≤ i ∧ H.who i = t ∧ H.ev i = .commit tx
 
 /-- After step `i0`, the `tx` of `t` ends: with a commit or an exception. -/
 def History.Ends (t : Fin k) (tx : Tx n α) (i0 : Nat) : Prop :=
-  ∃ i, i0 ≤ i ∧ H.who i = t ∧ Over tx ((H.r i).at t) (H.ev i) ((H.r (i + 1)).at t)
+  ∃ i, i0 ≤ i ∧ H.who i = t ∧ Over tx ((H.r i).at t) (H.ch i) (H.ev i) ((H.r (i + 1)).at t)
 
 /-- **The rule of the negotiation, in the long run.**  To a node that `t` looks at again and again, the others some
 day stop writing.  How often they write before, and in which order, is left open. -/

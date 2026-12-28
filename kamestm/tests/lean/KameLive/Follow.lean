@@ -230,10 +230,18 @@ theorem uses_re {ρ : Nat → Nat} {pc : Pc n α} {a} : Uses ord (rPc ρ pc) a �
   | unbundle why es me => cases es <;> exact .rfl
   | _ => exact .rfl
 
+theorem hand_re {ρ σ : Nat → Nat} (h1 : Function.Injective ρ) (h2 : Function.Injective σ) (h0 : ρ 0 = 0) {L : Live n α} :
+    hand ord (rLive ρ σ L) = hand ord L := by
+  unfold hand
+  rw [choose_re h1 h2 h0]
+  show (if (KameDag.step (rM ρ (ρ L.mem.next) L.mem) (rPc ρ L.pc) (choose ord L)).isSome = true then _ else _) = _
+  rw [step_re h1 h0, Option.isSome_map]
+
 /-- After a step of `t` they still match. -/
 theorem Sim.step {S : Fin n → Prop} {L M : Live n α} (h : Sim S L M) (hi : Inv t w L) (ho : Old L) {tx : Tx n α}
     (hu : ∀ a, Uses ord L.pc a → S a) {L1 e} (hn : loop ord tx L = some (L1, e)) :
-    ∃ ρ σ M1, loop ord tx M = some (M1, rV ρ e) ∧ Map ρ ∧ Near S (rLive ρ σ L) M ∧ M1.pc = rPc ρ L1.pc ∧ Sim S L1 M1 := by
+    ∃ ρ σ M1, loop ord tx M = some (M1, rV ρ e) ∧ Map ρ ∧ Near S (rLive ρ σ L) M ∧ (L.pc ≠ .idle → hand ord M = hand ord L) ∧
+      M1.pc = rPc ρ L1.pc ∧ Sim S L1 M1 := by
   obtain ⟨ρ, σ, a1, a3, a2, a4, a6, a7, a8⟩ := h
   obtain ⟨g, hm, hp⟩ := hi.good
   let ρ' := ext ρ L.mem.next M.mem.next
@@ -252,7 +260,7 @@ theorem Sim.step {S : Fin n → Prop} {L M : Live n α} (h : Sim S L M) (hi : In
     rw [ho.2 ρ ρ' a1 b1 r1, r2 _ hi.loc.ser.2, List.map_congr_left fun v hv => r2 v (hi.loc.news v hv)]
   have e1 : loop ord tx (rLive ρ' σ' L) = some (rLive ρ' σ' L1, rV ρ' e) := by
     rw [loop_re b1.inj b1.zero b2.inj b2.zero ext_succ ext_succ, hn]; rfl
-  obtain ⟨M1, h1, h2⟩ := loop_near hN (fun a ha => hu a (uses_re.mp ha))
+  obtain ⟨M1, h1, h2, h9⟩ := loop_near hN (fun a ha => hu a (uses_re.mp ha))
     (fun why es me he => by
       have he : rPc ρ' L.pc = _ := he
       cases hq : L.pc <;> rw [hq] at he <;> cases he
@@ -265,7 +273,9 @@ theorem Sim.step {S : Fin n → Prop} {L M : Live n α} (h : Sim S L M) (hi : In
       obtain ⟨x, h5, h6⟩ := route_start h3 h4
       exact ⟨_, List.mem_map_of_mem h5, by rw [start_re]; exact h6⟩) e1
   obtain ⟨c1, c2⟩ := loop_next hn
-  refine ⟨ρ', σ', M1, h1, b1, hN, congrArg Th.pc h2.th, ρ', σ', b1, b2, fun i hi => ?_, fun i hi => ?_, h2.th, h2.link, h2.ser⟩
+  refine ⟨ρ', σ', M1, h1, b1, hN, fun hi => (h9 fun h => hi ?_).trans (hand_re b1.inj b2.inj b1.zero), congrArg Th.pc h2.th, ρ', σ', b1, b2, fun i hi => ?_, fun i hi => ?_, h2.th, h2.link, h2.ser⟩
+  · have h : rPc ρ' L.pc = .idle := h
+    cases hq : L.pc <;> rw [hq] at h <;> first | rfl | cases h
   · rw [show M1.mem.next = ρ' L1.mem.next from h2.next]; exact ext_mono a2 hi c1
   · rw [show M1.fresh = σ' L1.fresh from h2.fresh]; exact ext_mono a4 hi c2
 end KameLive

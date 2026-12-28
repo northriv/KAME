@@ -16,6 +16,9 @@ theorem tick_pc {L : Live n α} {ch m' pc'} : (tick L ch m' pc').pc = pc' := by
   unfold tick; dsimp only; repeat' split
   all_goals rfl
 
+/-- A write takes the next number. -/
+theorem wrote {m : Mem n α} (a c) : (m.set a c).next ≠ m.next := Nat.succ_ne_self _
+
 theorem next_eq {L : Live n α} {m' pc' e} (hi : L.pc ≠ .idle)
     (h : step L.mem L.pc (choose ord L) = some (m', pc', e)) :
     next ord L = some (tick L (choose ord L) m' pc', e) := by
@@ -149,7 +152,10 @@ theorem next_enter {L : Live n α} {tx outer x w q} (hpc : L.pc = .enter tx oute
     refine ⟨_, next_eq (by rw [hpc]; nofun) hs, ?_⟩
     rw [hc]; unfold tick; rw [hpc]
     dsimp only; rw [ite_eq_left (show Pc.depth (.enter tx outer x (L.mem.link x)) < Pc.depth (.collect tx outer (.begin x (L.mem.link x) q)) from Nat.lt_succ_self _)]
-    refine ⟨rfl, .inr ⟨rfl, tag_iff.mp ht⟩, rfl, rfl, rfl, rfl, rfl⟩
+    refine ⟨rfl, .inr ⟨rfl, tag_iff.mp ht⟩, ?_, rfl, rfl, rfl, rfl⟩
+    dsimp only; rw [ite_eq_left rfl]; funext b; unfold upd; split
+    · rename_i h; rw [h]; exact tag_iff.mp ht
+    · rfl
   · have hc : choose ord L = .ok := by unfold choose; rw [hpc]; exact ite_eq_right ht
     have hs : step L.mem L.pc (choose ord L) =
         some (L.mem.set x (.own q), .collect tx outer (.begin x ((L.mem.set x (.own q)).link x) q), .silent) := by
@@ -162,7 +168,7 @@ theorem next_enter {L : Live n α} {tx outer x w q} (hpc : L.pc = .enter tx oute
     refine ⟨_, next_eq (by rw [hpc]; nofun) hs, ?_⟩
     rw [hc]; unfold tick; rw [hpc]
     dsimp only; rw [ite_eq_left (show Pc.depth (.enter tx outer x (L.mem.link x)) < Pc.depth (.collect tx outer (.begin x ((L.mem.set x (.own q)).link x) q)) from Nat.lt_succ_self _)]
-    refine ⟨rfl, .inl rfl, rfl, rfl, rfl, rfl, rfl⟩
+    refine ⟨rfl, .inl rfl, ite_eq_right (wrote _ _), rfl, rfl, rfl, rfl⟩
 
 /-- The step that looks at the child `c`.  Shared memory does not change. -/
 theorem next_collect {L : Live n α} {tx outer F c pc'} (hpc : L.pc = .collect tx outer F)

@@ -71,6 +71,29 @@ theorem reach_stay {tx : Tx n α} {L L1 : Live n α} (hr : Reach ord L L1) : Inv
       | refl => exact .inr h
       | head h2 _ => exact absurd h (ne_idle h2)
 
+theorem next_hand {L L1 : Live n α} {e} (h : next ord L = some (L1, e)) : ∃ m' pc', step L.mem L.pc (hand ord L) = some (m', pc', e) := by
+  unfold next at h; split at h
+  · cases h
+  · unfold hand
+    cases h1 : step L.mem L.pc (choose ord L) with
+    | some r => obtain ⟨m', pc', e'⟩ := r; rw [h1] at h; cases h; exact ⟨m', pc', h1⟩
+    | none =>
+      rw [h1] at h
+      cases h2 : step L.mem L.pc .fail with
+      | none => rw [h2] at h; cases h
+      | some r => obtain ⟨m', pc', e'⟩ := r; rw [h2] at h; cases h; exact ⟨m', pc', h2⟩
+/-- The step that gets the `Snapshot` is not one that lost. -/
+theorem step_snapshot_went {m m' : Mem n α} {pc pc' : Pc n α} {ch} {tx : Tx n α} {q} (h : step m pc ch = some (m', pc', .snapshot tx q)) : Went pc ch := by
+  cases pc with
+  | commit tx1 old nx goal =>
+    exfalso
+    cases tx1 <;> cases ch <;> cases goal <;> simp only [step, committed] at h <;> (repeat' split at h) <;> cases h
+  | _ =>
+    intro e; subst e
+    simp only [step] at h <;> (repeat' split at h) <;> cases h
+theorem went_snapshot {L L1 : Live n α} {tx : Tx n α} {q} (h : next ord L = some (L1, .snapshot tx q)) : Went L.pc (hand ord L) := by
+  obtain ⟨m', pc', h⟩ := next_hand h; exact step_snapshot_went h
+
 theorem comes_reach {tx : Tx n α} {E} {L L1 : Live n α} (hr : Reach ord L L1) : Inv t w L → Comes ord t tx E L1 → Comes ord t tx E L := by
   induction hr with
   | refl => exact fun _ h => h
@@ -82,7 +105,7 @@ include hrk hord
 
 /-- From `idle`.  Induction on the weight of the gaps. -/
 theorem comes_idle {tx : Tx n α} (hs : Sound w tx) : ∀ (N : Nat) {L : Live n α}, wgt (txIx tx) L.mem ≤ N → Inv t w L → L.pc = .idle →
-    Comes ord t tx (Over tx) L := by
+    Comes ord t tx (fun L e L1 => Over tx L (hand ord L) e L1) L := by
   intro N
   induction N using Nat.strongRecOn with
   | ind N ih =>
@@ -104,20 +127,20 @@ theorem comes_idle {tx : Tx n α} (hs : Sound w tx) : ∀ (N : Nat) {L : Live n 
     exact (step_stay h7 t1).1.symm.imp (fun h => h.resolve_right (inv_ne_crashed i2)) id
   have l1 := (loop_eq (tx := tx) (ne_idle h2)).trans h2
   rcases begin_fin hrk hord hs i2 h3 h4 (fun b hb => (h5 b hb).2) (Nat.le_refl _) with h | ⟨L3, r3, h⟩
-  · exact .now i1 l1 (.inr ⟨h, t1, trivial⟩)
+  · exact .now i1 l1 (.inr ⟨h, t1, went_snapshot h2, trivial⟩)
   · rcases h6 with h6 | h6
-    · exact .now i1 l1 (.inr ⟨h6, t1, trivial⟩)
+    · exact .now i1 l1 (.inr ⟨h6, t1, went_snapshot h2, trivial⟩)
     refine .later i1 l1 (comes_reach r3 i2 ?_)
     have i3 := i2.reach r3
     rcases h with ⟨L4, e, h7, h8⟩ | ⟨h7, h8⟩
     · have t3 : L3.pc.tx = some tx := (reach_stay r3 i2 h6).resolve_right (ne_idle h7)
-      exact .now i3 ((loop_eq (ne_idle h7)).trans h7) (h8.imp id fun h => ⟨h.1, t3, h.2⟩)
+      exact .now i3 ((loop_eq (ne_idle h7)).trans h7) (h8.imp id fun h => ⟨h.1, t3, h.2.1, h.2.2⟩)
     · have h9 : wgt (txIx tx) L2.mem ≤ wgt (txIx tx) L.mem := wgt_le fun b hb => m0 ▸ (h5 b hb).1
       exact ih _ (by omega) (Nat.le_refl _) i3 h7
 
 /-- From anywhere. -/
 theorem comes_over {tx : Tx n α} (hs : Sound w tx) {L : Live n α} (hi : Inv t w L) (hb : L.pc = .idle ∨ L.pc.tx = some tx) :
-    Comes ord t tx (Over tx) L := by
+    Comes ord t tx (fun L e L1 => Over tx L (hand ord L) e L1) L := by
   obtain ⟨i, h⟩ := all_stops hrk hord hi
   induction i generalizing L with
   | zero => exact comes_idle hrk hord hs _ (Nat.le_refl _) hi h

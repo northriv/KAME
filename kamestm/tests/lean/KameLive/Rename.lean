@@ -589,7 +589,7 @@ def mid (L : Live n α) (m' : Mem n α) (pc' : Pc n α) : Live n α :=
 def fin (L : Live n α) (ch : Choice n α) (pc' : Pc n α) (L' : Live n α) : Live n α :=
   match L.pc, ch with
   | .enter _ _ x _, _ => if Pc.depth L.pc < Pc.depth pc' then
-      { L' with ser := upd L.ser x L.me, marks := L.moved :: L.marks, passes := L.passes + 1 } else L'
+      { L' with ser := if L'.mem.next = L.mem.next then L.ser else upd L.ser x L.me, marks := L.moved :: L.marks, passes := L.passes + 1 } else L'
   | .collect _ _ F, .ok => { L' with ser := upd L.ser F.node L.me }
   | .phase3 .., .child c => { L' with ser := upd L.ser c L.me }
   | .phase3 .., .other => { L' with marks := L.moved :: L.marks.tail, passes := L.passes + 1 }
@@ -604,9 +604,9 @@ def fin (L : Live n α) (ch : Choice n α) (pc' : Pc n α) (L' : Live n α) : Li
       | _ => L'
   | .commit tx .., .ok => match pc' with
     | .climb .. => L'
-    | _ => { L' with ser := upd L.ser tx.node L.me }
-  | .unload _ _ u, .ok => { L' with ser := upd L.ser u.c L.fresh, fresh := L.fresh + 1 }
-  | .attach _ j _ _, .ok => { L' with ser := upd L.ser j.c L.me }
+    | _ => if L'.mem.next = L.mem.next then L' else { L' with ser := upd L.ser tx.node L.me }
+  | .unload _ _ u, .ok => if L'.mem.next = L.mem.next then L' else { L' with ser := upd L.ser u.c L.fresh, fresh := L.fresh + 1 }
+  | .attach _ j _ _, .ok => if L'.mem.next = L.mem.next then L' else { L' with ser := upd L.ser j.c L.me }
   | .snapshot _, _ => { L' with me := L.fresh, fresh := L.fresh + 1, moved := 0, marks := [] }
   | _, _ => L'
 theorem tick_eq {L : Live n α} {ch m' pc'} : tick L ch m' pc' = fin L ch pc' (mid L m' pc') := by
@@ -618,7 +618,8 @@ theorem tick_eq {L : Live n α} {ch m' pc'} : tick L ch m' pc' = fin L ch pc' (m
                          col := (match L.pc with | .unbundle .. => L.col | _ => false) }) = mid L m' pc' := by
     unfold mid newsAt colAt
     cases L.pc <;> first | rfl | (cases pc' <;> first | rfl | (rename_i es _; cases es <;> rfl))
-  exact congrArg (fin L ch pc') h
+  rw [← h]; unfold fin tick; dsimp only
+  cases L.pc <;> first | rfl | (cases pc' <;> first | rfl | (cases ch <;> rfl) | (rename_i es _; cases es <;> first | rfl | (cases ch <;> rfl)))
 
 theorem newsAt_re {L : Live n α} {pc'} : newsAt (rLive ρ σ L) (rPc ρ pc') = (newsAt L pc').map σ := by
   show (match rPc ρ L.pc, rPc ρ pc' with
@@ -648,19 +649,21 @@ theorem mid_re (hi : Function.Injective σ) {L : Live n α} {m' pc'} : mid (rLiv
   show ({ pc := _, me := _, news := newsAt (rLive ρ σ L) (rPc ρ pc'), col := colAt (rLive ρ σ L) (rPc ρ pc'), moved := _, marks := L.marks.drop (L.marks.length - Pc.depth (rPc ρ pc')), passes := _ } : Th n α) = _
   rw [newsAt_re, colAt_re hi, depth_rPc]; rfl
 
-theorem fin_re (h0 : σ 0 = 0) {L M : Live n α} (hs : σ (L.fresh + 1) = σ L.fresh + 1) {ch pc'} :
+theorem fin_re (hr : Function.Injective ρ) (h0 : σ 0 = 0) {L M : Live n α} (hs : σ (L.fresh + 1) = σ L.fresh + 1) {ch pc'} :
     fin (rLive ρ σ L) ch (rPc ρ pc') (rLive ρ σ M) = rLive ρ σ (fin L ch pc' M) := by
   have hf : (rLive ρ σ L).fresh + 1 = σ (L.fresh + 1) := hs.symm
   have hu : ∀ a v, upd (rLive ρ σ L).ser a (σ v) = fun b => σ (upd L.ser a v b) := fun _ _ => upd_re
   have hn : (rLive ρ σ L).news.headD 0 = σ (L.news.headD 0) := headD_re h0
   have ht : (rLive ρ σ L).news.tail = L.news.tail.map σ := List.map_tail.symm
   have hp : (rLive ρ σ L).pc = rPc ρ L.pc := rfl
+  have hx : (rLive ρ σ M).mem.next = (rLive ρ σ L).mem.next ↔ M.mem.next = L.mem.next := ⟨fun h => hr h, fun h => congrArg ρ h⟩
   unfold fin
   rw [hp]
   cases hpc : L.pc with
   | enter tx outer x w =>
     have e1 : Pc.depth (.enter tx (rC ρ outer) x (rW ρ w)) = Pc.depth (.enter tx outer x w) := depth_rPc (ρ := ρ) (pc := .enter tx outer x w)
-    refine ite_re (f := rLive ρ σ) (c := Pc.depth (.enter tx outer x w) < Pc.depth pc') ?_ (fun _ => rLive_ext rfl (hu _ _) rfl rfl) fun _ => rfl
+    refine ite_re (f := rLive ρ σ) (c := Pc.depth (.enter tx outer x w) < Pc.depth pc') ?_
+      (fun _ => rLive_ext rfl (ite_re (f := fun (s : Fin n → Nat) b => σ (s b)) hx (fun _ => rfl) fun _ => hu _ _) rfl rfl) fun _ => rfl
     show Pc.depth (.enter tx (rC ρ outer) x (rW ρ w)) < Pc.depth (rPc ρ pc') ↔ _
     rw [depth_rPc, e1]
   | collect tx outer F => cases ch <;> first | rfl | exact rLive_ext rfl (hu _ _) rfl rfl
@@ -680,14 +683,14 @@ theorem fin_re (h0 : σ 0 = 0) {L M : Live n α} (hs : σ (L.fresh + 1) = σ L.f
       | _ => cases ch <;> first | rfl | exact rLive_ext rfl (hu _ _) hf rfl
   | commit tx old nx goal =>
     cases ch <;> first | rfl | skip
-    cases pc' <;> first | rfl | exact rLive_ext rfl (hu _ _) rfl rfl
-  | unload tx old u => cases ch <;> first | rfl | exact rLive_ext rfl (hu _ _) hf rfl
-  | attach tx j w q => cases ch <;> first | rfl | exact rLive_ext rfl (hu _ _) rfl rfl
+    cases pc' <;> first | rfl | exact ite_re (f := rLive ρ σ) hx (fun _ => rfl) fun _ => rLive_ext rfl (hu _ _) rfl rfl
+  | unload tx old u => cases ch <;> first | rfl | exact ite_re (f := rLive ρ σ) hx (fun _ => rfl) fun _ => rLive_ext rfl (hu _ _) hf rfl
+  | attach tx j w q => cases ch <;> first | rfl | exact ite_re (f := rLive ρ σ) hx (fun _ => rfl) fun _ => rLive_ext rfl (hu _ _) rfl rfl
   | snapshot tx => exact rLive_ext rfl rfl hf rfl
   | _ => rfl
-theorem tick_re (hi : Function.Injective σ) (h0 : σ 0 = 0) {L : Live n α} (hs : σ (L.fresh + 1) = σ L.fresh + 1) {ch m' pc'} :
+theorem tick_re (hr : Function.Injective ρ) (hi : Function.Injective σ) (h0 : σ 0 = 0) {L : Live n α} (hs : σ (L.fresh + 1) = σ L.fresh + 1) {ch m' pc'} :
     tick (rLive ρ σ L) ch (rM ρ (ρ m'.next) m') (rPc ρ pc') = rLive ρ σ (tick L ch m' pc') := by
-  rw [tick_eq, tick_eq, mid_re hi, fin_re h0 hs]
+  rw [tick_eq, tick_eq, mid_re hi, fin_re hr h0 hs]
 theorem choose_re (h1 : Function.Injective ρ) (h2 : Function.Injective σ) (h0 : ρ 0 = 0) {L : Live n α} : choose ord (rLive ρ σ L) = choose ord L := by
   have ht : ∀ a, (rLive ρ σ L).tag a = L.tag a := fun _ => tag_re h2
   have hp : (rLive ρ σ L).pc = rPc ρ L.pc := rfl
@@ -735,7 +738,7 @@ theorem loop_re (h1 : Function.Injective ρ) (h10 : ρ 0 = 0) (h2 : Function.Inj
   · unfold loop
     rw [hp, hz]
     show some (tick (rLive ρ σ L) (.start tx) (rM ρ _ L.mem) (rPc ρ (.snapshot tx)), Event.start tx) = _
-    rw [tick_re h2 h0 h4]; rfl
+    rw [tick_re h1 h2 h0 h4]; rfl
   · have ne' : (rLive ρ σ L).pc ≠ .idle := by
       rw [hp]; intro e; cases h : L.pc <;> rw [h] at e hz <;> first | exact hz rfl | cases e
     have lp : ∀ {M : Live n α}, M.pc ≠ .idle → loop ord tx M = match step M.mem M.pc (choose ord M) with
@@ -748,11 +751,11 @@ theorem loop_re (h1 : Function.Injective ρ) (h10 : ρ 0 = 0) (h2 : Function.Inj
         · rfl
     rw [lp hz, lp ne', choose_re h1 h2 h10, hp, st, st]
     cases h5 : step L.mem L.pc (choose ord L) with
-    | some r => simp only [Option.map_some, rR]; rw [nxt h5, tick_re h2 h0 h4]
+    | some r => simp only [Option.map_some, rR]; rw [nxt h5, tick_re h1 h2 h0 h4]
     | none =>
       simp only [Option.map_none]
       cases h6 : step L.mem L.pc .fail with
-      | some r => simp only [Option.map_some, rR]; rw [nxt h6, tick_re h2 h0 h4]
+      | some r => simp only [Option.map_some, rR]; rw [nxt h6, tick_re h1 h2 h0 h4]
       | none => rfl
 end
 end KameLive

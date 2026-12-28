@@ -101,13 +101,13 @@ theorem any_ends_mid {es : List (Fin k × Event n α)} {s : All n k α} (h : LRu
 
 /-- **Theorem 13 (any transaction that a thread alone repeats ends with a commit or an exception).**  It may have any
 number of `release()`s and online insertions in any order.  From anywhere inside `tx`, and from `idle` too, repeating
-`tx` with `loop` leads to the end of `tx` (`Over`) after a finite number of steps.  It does not lose for ever.
-`Threw` says when it is an exception: when it cannot go on because of what the transaction does itself.  A transaction
-that does not change the shape has none. -/
+`tx` with `loop` leads to the end of `tx` (`Over`) after a finite number of steps.  A step that loses, and leads to a
+retry, is not an end (`Went`).  It does not lose for ever.  `Threw` says when it is an exception: when it cannot go on
+because of what the transaction does itself.  A transaction that does not change the shape has none. -/
 theorem again_ends {es : List (Fin k × Event n α)} {s : All n k α} (h : LRun v K es s) {t : Fin k} {tx : Tx n α}
     (ht : (s.th t).pc = .idle ∨ (s.th t).pc.tx = some tx) (hac : Acyclic (replay ⟨v, K⟩ es)) (hs : Sound (replay ⟨v, K⟩ es) tx)
     {ord : Fin n → List (Fin n)} (hord : ∀ a c, (replay ⟨v, K⟩ es).kid a c = true → c ∈ ord a) :
-    ∃ i L1 e, loop ord tx (reps ord tx i (s.at t)) = some (L1, e) ∧ Over tx (reps ord tx i (s.at t)) e L1 := by
+    ∃ i L1 e, loop ord tx (reps ord tx i (s.at t)) = some (L1, e) ∧ Over tx (reps ord tx i (s.at t)) (hand ord (reps ord tx i (s.at t))) e L1 := by
   obtain ⟨rk, hrk⟩ := exists_rank hac
   exact comes_reps (comes_over hrk hord hs (lrun_inv h t) ht)
 
@@ -132,7 +132,7 @@ theorem snapshot_or_fought (ht : Trying tx ((H.r i0).th t).pc) (hl : H.Loops ord
     (never : ∀ i, i0 ≤ i → H.who i = t → ∀ q, H.ev i ≠ .snapshot tx q) :
     ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a := by
   refine Classical.byContradiction fun h => ?_
-  obtain ⟨i, h1, h2, q, h3⟩ := hist_ends keep_snapshot often hl (fun i hi => by
+  obtain ⟨i, h1, h2, _, q, h3⟩ := hist_ends keep_snapshot often hl (fun i hi => by
     obtain ⟨rk, hrk⟩ := exists_rank (hac i)
     exact comes_snapshot hrk (fun a c _ => hord a c) (lrun_inv (hist_run i) t) (hist_trying ht never i hi)) h
   exact never i h1 h2 q h3
@@ -144,9 +144,13 @@ theorem ends_or_fought (ht : ((H.r i0).th t).pc = .idle ∨ ((H.r i0).th t).pc.t
     (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t) (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : ∀ i, Sound (replay ⟨v, K⟩ (H.events i)) tx)
     (hord : ∀ a c, c ∈ ord a) (never : ¬ H.Ends t tx i0) :
     ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a := by
-  refine Classical.byContradiction fun h => never (hist_ends keep_over often hl (fun i hi => ?_) h)
-  obtain ⟨rk, hrk⟩ := exists_rank (hac i)
-  exact comes_over hrk (fun a c _ => hord a c) (hs i) (lrun_inv (hist_run i) t) (hist_busy hl ht i hi)
+  refine Classical.byContradiction fun h => never ?_
+  have hc : ∀ i, i0 ≤ i → Comes ord t tx (fun L e L1 => Over tx L (hand ord L) e L1) ((H.r i).at t) := fun i hi => by
+    obtain ⟨rk, hrk⟩ := exists_rank (hac i)
+    exact comes_over hrk (fun a c _ => hord a c) (hs i) (lrun_inv (hist_run i) t) (hist_busy hl ht i hi)
+  obtain ⟨i, h1, h2, h3, h4⟩ := hist_ends keep_over often hl hc h
+  refine ⟨i, h1, h2, h4.imp id fun ⟨h5, h6, h7, h8⟩ => ⟨h5, h6, ?_, h8⟩⟩
+  rw [(hl i h1 h2 h3).2 fun h => by rw [show ((H.r i).at t).pc = .idle from h] at h6; cases h6]; exact h7
 
 /-- A transaction that does not change the shape ends only with a successful commit. -/
 theorem plain_commits (hplain : Plain tx) (h : H.Ends t tx i0) : H.Commits t tx i0 := by

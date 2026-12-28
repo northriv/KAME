@@ -281,6 +281,7 @@ theorem tick_ser {L : Live n α} {ch m' pc'} (h : SerOK L) (hn : ∀ v ∈ L.new
     | exact ⟨hB, b6⟩
     | exact ⟨hset _, b6⟩
     | exact ⟨hnew _, b5⟩
+    | exact ⟨⟨fun a => by show L.ser a < B.fresh; rw [b2]; exact h1 a, hB.2⟩, b6⟩
     | exact ⟨⟨fun b => by show _ < B.fresh; rw [b2]; exact hu _ _ _ (headD_lt hn h0) (Nat.le_refl _) b, hB.2⟩, by show ∀ v ∈ L.news.tail, v < B.fresh; rw [b2]; exact hnt⟩
     | exact ⟨⟨fun a => by show B.ser a < _; rw [b1]; exact Nat.lt_succ_of_lt (h1 a), Nat.lt_succ_self _⟩, b5⟩
 
@@ -357,4 +358,72 @@ theorem Loc.next {t : Fin k} {w : World n α} {L L1 : Live n α} {e} (h : Loc L)
         rw [h'] at hn; simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hn
         obtain ⟨h1, h2⟩ := hn; subst h1; subst h2
         exact h.step hg h'
+
+theorem upd_changed {β : Type} {f : Fin n → β} {a b : Fin n} {v : β} (h : upd f a v b ≠ f b) : b = a :=
+  Classical.byContradiction fun e => h (upd_ne _ _ e)
+theorem committed_mem {m : Mem n α} {tx : Tx n α} {x nx} {goal : Goal n α} {m' pc' e} (h : committed m tx x nx goal = (m', pc', e)) :
+    ∃ c, m' = m.set x c := by
+  cases goal <;> (cases h; exact ⟨_, rfl⟩)
+
+/-- **The `m_bundle_serial` of a node changes only with a step that writes its wrapper**, not with one that loses or only
+reads. -/
+theorem ser_written {L : Live n α} {ch m' pc' e a} (h : step L.mem L.pc ch = some (m', pc', e)) (hs : (tick L ch m' pc').ser a ≠ L.ser a) :
+    ∃ c, m' = L.mem.set a c := by
+  have goal : ∀ {x c v}, L.mem.set x c = m' → upd L.ser x v a ≠ L.ser a → ∃ c, m' = L.mem.set a c := fun h1 h2 => by
+    cases upd_changed h2; exact ⟨_, h1.symm⟩
+  revert hs
+  unfold tick
+  cases hpc : L.pc with
+  | unbundle why es me =>
+    rw [hpc] at h
+    cases es with
+    | cons e' es =>
+      cases ch <;> (try exact fun hs => absurd rfl hs)
+      intro hs
+      simp only [step] at h; (repeat' split at h) <;> cases h <;> exact goal rfl hs
+    | nil =>
+      by_cases hc : ch = .ok
+      case neg =>
+        cases ch <;> first | exact absurd rfl hc | (cases why <;> first | exact fun hs => absurd rfl hs | (rename_i tx _ _ _; cases tx <;> exact fun hs => absurd rfl hs))
+      subst hc
+      simp only [step] at h; split at h
+      · cases why with
+        | commit tx =>
+          cases tx
+          · obtain ⟨c, h1⟩ := committed_mem (Option.some.inj h); exact goal h1.symm
+          · cases h; exact goal rfl
+        | collect => cases h; dsimp only; split <;> exact goal rfl
+        | snapshot => cases h
+        | _ => cases h; exact goal rfl
+      · cases h
+  | enter tx outer x w =>
+    rw [hpc] at h
+    dsimp only; split
+    · dsimp only; split
+      · exact fun hs => absurd rfl hs
+      · rename_i hn
+        cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> cases h <;> first | exact absurd rfl hn | exact goal rfl
+    · exact fun hs => absurd rfl hs
+  | commit tx old nx go =>
+    rw [hpc] at h
+    cases ch <;> (try exact fun hs => absurd rfl hs)
+    have h1 : m' = L.mem ∨ ∃ c, m' = L.mem.set tx.node c := by
+      cases tx <;> simp only [step] at h <;> (repeat' split at h) <;>
+        first | exact .inr (committed_mem (Option.some.inj h)) | (cases h; first | exact .inl rfl | exact .inr ⟨_, rfl⟩)
+    dsimp only; split
+    · exact fun hs => absurd rfl hs
+    · split
+      · exact fun hs => absurd rfl hs
+      · rename_i hn
+        obtain h1 | ⟨c, h1⟩ := h1
+        · exact absurd (congrArg Mem.next h1) hn
+        · exact goal h1.symm
+  | phase3 tx outer F =>
+    rw [hpc] at h
+    cases outer <;> cases ch <;> (try exact fun hs => absurd rfl hs) <;> simp only [step] at h <;> (repeat' split at h) <;> cases h <;> exact goal rfl
+  | _ =>
+    rw [hpc] at h
+    cases ch <;> (try exact fun hs => absurd rfl hs) <;> simp only [step] at h <;> (repeat' split at h) <;> (try cases h) <;>
+      dsimp only <;> (repeat' split) <;> first | exact goal rfl | exact fun hs => absurd rfl hs | (rename_i hn; exact absurd rfl hn)
+
 end KameLive

@@ -303,11 +303,13 @@ theorem fin_near {L M A B : Live n α} (h : Near S L M) (hA : Near S A B) {ch pc
   have hnw : M.news = L.news := congrArg Th.news h.th
   have hps : M.passes = L.passes := congrArg Th.passes h.th
   unfold fin
-  rw [hp, hme, hmk, hmv, hnw, hps, h.fresh, hA.th]
+  rw [hp, hme, hmk, hmv, hnw, hps, h.fresh, hA.th, h.next, hA.next]
   cases hpc : L.pc with
   | enter tx outer x wx =>
     dsimp only; split
-    · rw [hA.fresh]; exact h.set hA _ _ rfl
+    · split
+      · exact ⟨rfl, hA.next, hA.fresh, hA.link, h.ser⟩
+      · rw [hA.fresh]; exact h.set hA _ _ rfl
     · exact hA
   | collect tx outer F => cases ch <;> dsimp only <;> first | exact hA | (rw [hA.fresh]; exact h.set hA _ _ rfl)
   | phase3 tx outer F => cases outer <;> cases ch <;> dsimp only <;> first | exact hA | exact ⟨rfl, hA.next, rfl, hA.link, hA.ser⟩ | exact ⟨rfl, hA.next, hA.fresh, hA.link, hA.ser⟩ | (rw [hA.fresh]; exact h.set hA _ _ rfl)
@@ -325,8 +327,8 @@ theorem fin_near {L M A B : Live n α} (h : Near S L M) (hA : Near S A B) {ch pc
       | _ => cases ch <;> dsimp only <;> first | exact hA | exact h.set hA _ _ rfl
   | commit tx old nx goal =>
     cases ch <;> dsimp only <;> try exact hA
-    cases pc' <;> first | exact hA | exact h.set hA _ _ rfl | (dsimp only; rw [hA.fresh]; exact h.set hA _ _ rfl)
-  | unload | attach => cases ch <;> dsimp only <;> first | exact hA | exact h.set hA _ _ rfl | (rw [hA.fresh]; exact h.set hA _ _ rfl)
+    cases pc' <;> first | exact hA | (dsimp only; split <;> first | exact hA | (rw [hA.fresh]; exact h.set hA _ _ rfl))
+  | unload | attach => cases ch <;> dsimp only <;> first | exact hA | (split <;> first | exact hA | exact h.set hA _ _ rfl | (rw [hA.fresh]; exact h.set hA _ _ rfl))
   | snapshot => exact ⟨rfl, hA.next, rfl, hA.link, hA.ser⟩
   | _ => exact hA
 
@@ -392,14 +394,14 @@ theorem loop_near {L M : Live n α} {tx : Tx n α} (h : Near S L M) (hu : ∀ a,
     (hst : ∀ why es me, L.pc = .unbundle why es me → me.node = why.start)
     (hck : ∀ why up es todo, L.pc = .check why up es todo → ∃ x ∈ todo, x.1 = why.start)
     {L1 e} (hn : loop ord tx L = some (L1, e)) :
-    ∃ M1, loop ord tx M = some (M1, e) ∧ Near S L1 M1 := by
+    ∃ M1, loop ord tx M = some (M1, e) ∧ Near S L1 M1 ∧ (L.pc ≠ .idle → hand ord M = hand ord L) := by
   have hp : M.pc = L.pc := congrArg Th.pc h.th
   have hm : NearM S L.mem M.mem := ⟨h.next, h.link⟩
   by_cases hi : L.pc = .idle
   · unfold loop at hn ⊢
     rw [hp, hi]; rw [hi] at hn
     cases hn
-    exact ⟨_, rfl, tick_near h hm (by rw [hi]; nofun)⟩
+    exact ⟨_, rfl, tick_near h hm (by rw [hi]; nofun), fun h' => absurd rfl h'⟩
   · rw [loop_eq hi] at hn; rw [loop_eq (hp ▸ hi)]
     have key : ∀ {ch m1 pc1 e1}, step L.mem L.pc ch = some (m1, pc1, e1) →
         (∀ tx outer F c, L.pc = .collect tx outer F ∨ L.pc = .phase3 tx outer F → ch = .child c ∨ ch = .same c → S c) →
@@ -446,7 +448,8 @@ theorem loop_near {L M : Live n α} {tx : Tx n α} (h : Near S L M) (hu : ∀ a,
           obtain ⟨m1, pc1, e1⟩ := r
           rw [h1] at hn; cases hn
           obtain ⟨m2, h2, h3⟩ := key h1 hcc
-          rw [h2]; exact ⟨_, rfl, h3⟩
+          refine ⟨tick M (choose ord L) m2 pc1, by rw [h2], h3, fun _ => ?_⟩
+          unfold hand; rw [choose_near h hu, h1, hp, h2]; rfl
         | none =>
           rw [h1] at hn; rw [none_iff h1 hcc]
           cases h2 : step L.mem L.pc .fail with
@@ -455,6 +458,7 @@ theorem loop_near {L M : Live n α} {tx : Tx n α} (h : Near S L M) (hu : ∀ a,
             obtain ⟨m1, pc1, e1⟩ := r
             rw [h2] at hn; cases hn
             obtain ⟨m2, h2, h3⟩ := key h2 (by intro _ _ _ _ _ h; rcases h with h | h <;> cases h)
-            rw [h2]; exact ⟨_, rfl, h3⟩
+            refine ⟨tick M .fail m2 pc1, by rw [h2]; rfl, h3, fun _ => ?_⟩
+            unfold hand; rw [choose_near h hu, h1, hp, none_iff h1 hcc]
 end
 end KameLive

@@ -171,13 +171,19 @@ theorem threw_re {ρ : Nat → Nat} (hr : Map ρ) {m m2 : Mem n α} {pc : Pc n �
 
 /-- The event `E` is `E` under other names, too. -/
 def Keep (ord : Fin n → List (Fin n)) (E : Live n α → Event n α → Live n α → Prop) : Prop := ∀ {S : Fin n → Prop} {ρ σ} {L M L1 M1 : Live n α} {e}, Map ρ →
-  Near S (rLive ρ σ L) M → (∀ a, Uses ord L.pc a → S a) → M1.pc = rPc ρ L1.pc → E L e L1 → E M (rV ρ e) M1
-theorem keep_snapshot {tx : Tx n α} : Keep ord (fun _ e _ => ∃ q, e = .snapshot tx q) := fun {_ ρ _ _ _ _ _ _} _ _ _ _ ⟨q, h⟩ => ⟨rK ρ q, by rw [h]; rfl⟩
-theorem keep_over {tx : Tx n α} : Keep ord (Over tx) := fun {S ρ σ L M L1 M1 e} hr hN hu hp h => by
+  Near S (rLive ρ σ L) M → (∀ a, Uses ord L.pc a → S a) → (L.pc ≠ .idle → hand ord M = hand ord L) → M1.pc = rPc ρ L1.pc → E L e L1 → E M (rV ρ e) M1
+theorem keep_snapshot {tx : Tx n α} : Keep ord (fun _ e _ => ∃ q, e = .snapshot tx q) := fun {_ ρ _ _ _ _ _ _} _ _ _ _ _ ⟨q, h⟩ => ⟨rK ρ q, by rw [h]; rfl⟩
+theorem went_re {ρ : Nat → Nat} {pc : Pc n α} {ch} : Went (rPc ρ pc) ch ↔ Went pc ch := by
+  cases pc with
+  | commit tx old nx goal => cases goal <;> exact .rfl
+  | _ => exact .rfl
+theorem keep_over {tx : Tx n α} : Keep ord (fun L e L1 => Over tx L (hand ord L) e L1) := fun {S ρ σ L M L1 M1 e} hr hN hu hh hp h => by
   have hpc : M.pc = rPc ρ L.pc := congrArg Th.pc hN.th
-  rcases h with h | ⟨h1, h2, h3⟩
+  rcases h with h | ⟨h1, h2, h4, h3⟩
   · exact .inl (by rw [h]; rfl)
-  · refine .inr ⟨hp.trans (idle_re h1), by rw [hpc, tx_re]; exact h2, ?_⟩
+  · refine .inr ⟨hp.trans (idle_re h1), by rw [hpc, tx_re]; exact h2, ?_, ?_⟩
+    · have hi : L.pc ≠ .idle := fun h => by rw [h] at h2; cases h2
+      rw [hh hi, hpc]; exact went_re.mpr h4
     rw [hpc]; exact threw_re hr (fun a ha => hN.link a (hu a ha)) h3
 
 /-! ## Runs that go on for ever -/
@@ -187,12 +193,12 @@ variable {v : Fin n → α} {K : Fin n → Fin n → Bool} {H : History k v K}
 
 theorem hist_run : ∀ i, LRun v K (H.events i) (H.r i)
   | 0 => by rw [H.start]; exact .init
-  | i + 1 => .step (hist_run i) (H.step i)
+  | i + 1 => .step (hist_run i) ⟨_, H.step i⟩
 
 /-- A step of another thread does not change what is inside `t`, and does not turn the serials back. -/
 theorem hist_other {i} (h : H.who i ≠ t) : ((H.r (i + 1)).at t).toTh = ((H.r i).at t).toTh ∧ (H.r i).mem.next ≤ (H.r (i + 1)).mem.next ∧
     (H.r i).fresh ≤ (H.r (i + 1)).fresh := by
-  obtain ⟨ch, m', pc', b, hs, he⟩ := H.step i
+  obtain ⟨ch, m', pc', b, hs, he⟩ : LStep _ _ _ _ := ⟨_, H.step i⟩
   rw [he]
   refine ⟨upd_ne _ _ (Ne.symm h), ?_, tick_fresh (L := (H.r i).at (H.who i))⟩
   show _ ≤ (tick _ ch m' pc').mem.next
@@ -241,11 +247,11 @@ theorem hist_follow {S : Fin n → Prop} {T : Nat} {tx : Tx n α} {E : Live n α
     have hu : ∀ a, Uses ord L.pc a → S a := fun a ha => by
       obtain ⟨ρ, σ, _, _, _, _, hth, _⟩ := h8
       exact hS j (by omega) a ⟨h7, by rw [show ((H.r j).th t).pc = rPc ρ L.pc from congrArg Th.pc hth]; exact uses_re.mpr ha⟩
-    obtain ⟨ρ, σ, M1, h9, hr, hN, hp, h10⟩ := h8.step h1 ho hu h3
+    obtain ⟨ρ, σ, M1, h9, hr, hN, hh, hp, h10⟩ := h8.step h1 ho hu h3
     rw [hl j (by omega) h7] at h9
     obtain ⟨e1, e2⟩ := Prod.mk.inj (Option.some.inj h9)
     subst e1
-    exact ⟨j, h6, h7, fun h => e2 ▸ hE hr hN hu hp h, h10⟩
+    exact ⟨j, h6, h7, fun h => e2 ▸ hE hr hN hu hh hp h, h10⟩
   induction hc with
   | now h1 h3 h4 =>
     intro i hi ho hs
@@ -260,7 +266,7 @@ theorem hist_follow {S : Fin n → Prop} {T : Nat} {tx : Tx n α} {E : Live n α
 /-- If no node is looked at by `t` again and again and written to by others again and again, `E` happens. -/
 theorem hist_ends {tx : Tx n α} {E : Live n α → Event n α → Live n α → Prop} (hE : Keep ord E) {i0 : Nat} (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t) (hl : H.Loops ord t tx i0)
     (hc : ∀ i, i0 ≤ i → Comes ord t tx E ((H.r i).at t))
-    (hno : ¬ ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a) : ∃ i, i0 ≤ i ∧ H.who i = t ∧ E ((H.r i).at t) (H.ev i) ((H.r (i + 1)).at t) := by
+    (hno : ¬ ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a) : ∃ i, i0 ≤ i ∧ H.who i = t ∧ H.Calm ord t i ∧ E ((H.r i).at t) (H.ev i) ((H.r (i + 1)).at t) := by
   -- from `T0` on, the others do not write to the nodes that `t` looks at
   have h1 : ∀ a, ∃ i, ∀ j, i ≤ j → (∀ j', j ≤ j' → ¬ H.Hits t j' a) ∨ ∀ j', j ≤ j' → ¬ H.Sees ord t j' a := fun a => by
     refine Classical.byContradiction fun h => hno ⟨a, fun i => ?_, fun i => ?_⟩
@@ -286,19 +292,19 @@ theorem hist_ends {tx : Tx n α} {E : Live n α → Event n α → Live n α →
     have hj0 : j < T0 := Nat.lt_of_not_le fun h => h2 a hS j h hh
     obtain ⟨j', h4, h5, h6⟩ := h3 a i (by omega) hS
     exact ⟨j', by omega, h5, h6⟩
-  obtain ⟨j, h4, h5, h6⟩ := hist_follow (S := S) (T := T) hE often (fun i hi hw => hl i (by omega) hw (calm i hi)) (fun i hi a ha => ⟨i, by omega, ha⟩)
+  obtain ⟨j, h4, h5, h6⟩ := hist_follow (S := S) (T := T) hE often (fun i hi hw => (hl i (by omega) hw (calm i hi)).1) (fun i hi a ha => ⟨i, by omega, ha⟩)
     (fun i hi a ha => h2 a ha i (by omega)) (hc T t2) T (Nat.le_refl _) (lrun_old (hist_run T) t) .refl
-  exact ⟨j, by omega, h5, h6⟩
+  exact ⟨j, by omega, h5, calm j h4, h6⟩
 
 /-- When another thread moves, `t` stays where it is. -/
 theorem hist_stay {i} (h : H.who i ≠ t) : ((H.r (i + 1)).th t).pc = ((H.r i).th t).pc := congrArg Th.pc (hist_other h).1
 /-- A step of `t`. -/
 theorem hist_mine {i} (h : H.who i = t) : ∃ ch m', KameDag.step (H.r i).mem ((H.r i).th t).pc ch = some (m', ((H.r (i + 1)).th t).pc, H.ev i) := by
-  obtain ⟨ch, m', pc', b, hs, he⟩ := H.step i
+  obtain ⟨m', pc', b, hs, he⟩ := H.step i
   subst h
-  refine ⟨ch, m', ?_⟩
+  refine ⟨H.ch i, m', ?_⟩
   rw [he]; dsimp only; rw [upd_same]
-  rw [show (tick ((H.r i).at (H.who i)) ch m' pc').pc = pc' from tick_pc]; exact hs
+  rw [show (tick ((H.r i).at (H.who i)) (H.ch i) m' pc').pc = pc' from tick_pc]; exact hs
 theorem hist_ne_crashed {i} : ((H.r i).th t).pc ≠ .crashed := inv_ne_crashed (lrun_inv (hist_run i) t)
 
 /-- If there is never a Snapshot, it is `Trying` for ever. -/
@@ -329,6 +335,7 @@ theorem hist_busy {tx : Tx n α} {i0 : Nat} (hl : H.Loops ord t tx i0) (ht : ((H
     · rcases ih with ih | ih
       · have h1 := hl i hi h fun a ha => by
           have := ha.2; rw [ih] at this; exact this.elim
+        have h1 := h1.1
         unfold loop at h1
         rw [show ((H.r i).at t).pc = .idle from ih] at h1
         have h2 := congrArg Live.toTh (congrArg Prod.fst (Option.some.inj h1))

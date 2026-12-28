@@ -169,8 +169,8 @@ theorem lrun_busy {v : Fin n → α} {K : Fin n → Fin n → Bool} {es : List (
 
 /-- If a transaction that does not change the shape has ended, its commit has succeeded. -/
 theorem plain_over {tx : Tx n α} (hp : Plain tx) {L L1 : Live n α} {ch e} (hb : L.pc.tx = some tx → Busy tx L.pc)
-    (hs : step L.mem L.pc ch = some (L1.mem, L1.pc, e)) (h : Over tx L e L1) : e = .commit tx := by
-  rcases h with h | ⟨h1, h2, h3⟩
+    (hs : step L.mem L.pc ch = some (L1.mem, L1.pc, e)) {ch'} (h : Over tx L ch' e L1) : e = .commit tx := by
+  rcases h with h | ⟨h1, h2, _, h3⟩
   · exact h
   · exfalso
     have hb := hb h2

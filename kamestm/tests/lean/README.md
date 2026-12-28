@@ -32,7 +32,7 @@ That is for a person to do, and this file is meant to help.
 | | Beside the C++ | Then | The rest is the proof |
 |---|---|---|---|
 | Safety | `KameDag/Model.lean` (850 lines) | `KameDag/Spec.lean` (70 lines), the statements in `KameDag/Theorems.lean`, and in `KameDag/Paper.lean` for the invariants of the paper | 5,000 lines |
-| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (150 lines), and the statements in `KameLive/Theorems.lean` | 10,200 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
+| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (180 lines), and the statements in `KameLive/Theorems.lean` | 10,300 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
 | Own copies | `Act` in `KameOwn/Model.lean` (85 lines) | the statements in `KameOwn/Theorems.lean`, and the last one in `KameDag/Own.lean` | 1,700 lines |
 
 There is no need to read the proofs.
@@ -152,11 +152,16 @@ Theorems 10 to 12 are about other threads that go on for ever.
 An exception (`Threw`) means that the transaction cannot go on because of what it does itself, however often it
 is tried: a path that leads nowhere, inserting a node twice into one parent, releasing a node that it has
 inserted online and changed, and so on.  In the last case the C++ throws after a commit in the middle has succeeded;
-if that commit is lost, it is not an exception.  A commit lost to another thread never counts as one.
+if that commit is lost, it is not an exception.
+
+A step that loses to another thread, and so leads back to the beginning of the attempt, is not an end (`Went`).  The
+definition before 2026-12-28 did not look at which step was taken, and counted some of these as ends in transactions
+with `release()` or online insertion.  For those, 11 and 12 said less than is written here.
 
 Hypotheses: the shape has no cycle; the C++ lists every child; and a CAS does not fail if the wrapper is the
 expected one.  In 11 to 13, the transaction does not try to insert online its own root or a node above it
-(`Sound`); the C++ throws an exception for that, which the model does not have.  In 10 to 12, `t` moves again
+(`Sound`); the C++ throws an exception for that, which the model does not have.  It also makes the same insertions,
+releases and writes at every try (section 3, "Left out").  In 10 to 12, `t` moves again
 and again, and the order of the children stays the same.  6 and 7 also need that the next serial is not in use
 yet; for the others this is proved.
 
@@ -235,7 +240,12 @@ Left out:
 - the order of children (`swap()` only sets `missing`), and the destruction of nodes,
 - cycles.  The model does not forbid them.  In the C++, `insert()` throws an exception instead of making one,
   which for the model is a transaction that ends without a commit; [Limits](../../README.md#limits) has the
-  one case that gets past it.
+  one case that gets past it,
+- progress of a transaction that looks at what it reads to choose what to insert or release.  In the model the list of
+  insertions, releases and writes (`Tx.tree`) is fixed when the transaction starts; only the values written may depend
+  on what is read.  The theorems on safety cover such a transaction: after an attempt that lost, any other transaction
+  may start, so each attempt can be taken for one that does what it chose.  This step is not proved in Lean.  Theorems
+  11 to 13 are about repeating one and the same transaction.  They apply if every try makes the same choice.
 
 ## 4. Defects found on the way
 
@@ -324,6 +334,10 @@ are the same, not that they are the same as the C++.
 The commit before the exception in `release()` (section 1) was added to both models on 2026-12-26.  Before, they ended
 with the exception at once.  Six more configurations where it happens agree too (up to 14,102 states).
 
+Until 2026-12-28 the search in Lean told numbers of 256 and more apart only by their last 8 bits, and could take two
+states for one.  The numbers in the 38 configurations are far smaller; counted again after the fix, all agree.  The
+proofs do not use the search.
+
 **Broken rules.**  49 variants of `KameDag` were made, each with one rule broken.  (This was before two rules
 were added: that Phase 3 only checks a null slot if the child has its tag already, and that an online insertion
 of a node that is in the transaction makes no commit in the middle.)
@@ -352,7 +366,8 @@ Theorem 2 rests on the proof alone.
   insertions.  The number of times around the loops of `bundle()`, the number of attempts, how each ended and
   the values read were the same in 17,963.  The other 37 are the case of section 3 where the C++ throws an
   exception and the model goes on.  Both end.  The model with the commit before the exception in `release()` gives the
-  same results.
+  same results.  On 2026-12-28 the model was corrected not to change the serial of a node in a step that writes nothing
+  (`ser_written`).  Before and after that, it gives the same results for another 18,000 sequences.
 - The other threads were stopped anywhere, and one went on alone, about 470,000 times.  It always ended, after
   at most 4 attempts.  For 41 larger ones there is no result, as the model takes too long to compute.
 - 22 variants, each with one definition or rule changed: the proof fails for all of them.

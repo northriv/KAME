@@ -155,6 +155,10 @@ def tPc : Pc n Nat → Out
   | .gather _ j => tJ j ∘ num 13
   | .attach _ j w q => tQ q ∘ tW w ∘ tJ j ∘ num 14
 
+/-- A number in a form that shows where it ends (7 bits to a byte), so that a large one is not taken for another. -/
+def put (out : ByteArray) (i : Nat) : ByteArray :=
+  if i < 128 then out.push i.toUInt8 else put (out.push (i % 128 + 128).toUInt8) (i / 128)
+
 def key (x : Node n k) : ByteArray := Id.run do
   let toks := (each (fins n) (fun a => tW (x.1.mem.link a)) #[] : Array Tok)
   let toks := each (fins k) (fun t => num (x.2 t) ∘ tPc (x.1.pc t)) toks
@@ -168,9 +172,9 @@ def key (x : Node n k) : ByteArray := Id.run do
   let mut out := ByteArray.empty
   for t in toks do
     match t with
-    | .id i => out := out.push (ids.foldl (fun a j => if j < i then a + 1 else a) 0).toUInt8
-    | .stamp i => out := out.push (if i = 0 then 0 else sts.foldl (fun a j => if j < i then a + 1 else a) 1).toUInt8
-    | .num i => out := out.push i.toUInt8
+    | .id i => out := put out (ids.foldl (fun a j => if j < i then a + 1 else a) 0)
+    | .stamp i => out := put out (if i = 0 then 0 else sts.foldl (fun a j => if j < i then a + 1 else a) 1)
+    | .num i => out := put out i
   return out
 
 /-! ## Checking against the specification -/

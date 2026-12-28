@@ -430,6 +430,9 @@ For progress also:
    the time, those of lower priority make no progress.  This is intended.
 7. The transaction's own code comes to an end, and takes no nested `Snapshot` of the
    kind the Caution further up warns of.
+8. **Every try inserts and releases the same nodes.**  The values written may depend on
+   what is read.  For a transaction that chooses by what it reads whether to insert or
+   release, safety holds, but progress is not proved.
 
 There is no bound on the time or the number of retries.
 
