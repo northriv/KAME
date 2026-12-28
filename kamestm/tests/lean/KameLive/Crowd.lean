@@ -110,81 +110,51 @@ theorem tx_re {ρ : Nat → Nat} {pc : Pc n α} : (rPc ρ pc).tx = pc.tx := by
   | climb why | check why | unbundle why => cases why <;> rfl
   | _ => rfl
 theorem idle_re {ρ : Nat → Nat} {pc : Pc n α} (h : pc = .idle) : rPc ρ pc = .idle := by rw [h]; rfl
-theorem threw_re {ρ : Nat → Nat} (hr : Map ρ) {m m2 : Mem n α} {pc : Pc n α} {e} (hl : ∀ a, Uses ord pc a → m2.link a = rW ρ (m.link a))
-    (h : Threw m pc e) : Threw m2 (rPc ρ pc) (rV ρ e) := by
-  by_cases he : ∃ tx q, e = .snapshot tx q
-  · obtain ⟨tx, q, rfl⟩ := he; exact trivial
-  cases pc with
-  | release tx old nx path c keep ops =>
-    have h : (∀ s, old.slot path c ≠ .pkt s) ∧ (m.link c).content.left (dest tx.node path) keep = true := by
-      cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-    have h' : (∀ s, (rK ρ old).slot path c ≠ .pkt s) ∧ (m2.link c).content.left (dest tx.node path) (rK ρ keep) = true := by
-      refine ⟨fun s hs => ?_, ?_⟩
-      · rw [rK_slot] at hs; obtain ⟨q, hq, _⟩ := rS_pkt.mp hs; exact h.1 q hq
-      · rw [hl c rfl]; show (rO ρ _).left _ _ = true; rw [rO_left hr.inj]; exact h.2
-    cases e <;> first | exact h' | exact trivial
-  | unload tx old u =>
-    have h : m.link u.c = u.wrap := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-    have h' : m2.link u.c = rW ρ u.wrap := by rw [hl _ rfl, h]
-    cases e <;> first | exact h' | exact trivial
-  | attach tx j v q =>
-    have h : m.link j.c = v := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-    have h' : m2.link j.c = rW ρ v := by rw [hl _ rfl, h]
-    cases e <;> first | exact h' | exact trivial
-  | gather tx j =>
-    have h : (∃ s, j.old.slot j.path j.c = .pkt s) ∨ (m.link j.c).content ≠ .ref (dest tx.node j.path) none := by
-      cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-    have h' : (∃ s, (rK ρ j.old).slot j.path j.c = .pkt s) ∨ (m2.link j.c).content ≠ .ref (dest tx.node j.path) none := by
-      refine h.imp (fun ⟨s, h⟩ => ⟨rK ρ s, by rw [rK_slot, h]; simp only [rS]⟩) fun h h2 => h ?_
-      rw [hl _ rfl] at h2
-      exact (rO_inj hr.inj (c' := .ref (dest tx.node j.path) none)).mp h2
-    cases e <;> first | exact h' | exact trivial
-  | commit tx old nx goal =>
-    cases goal with
-    | online j =>
-      have h : isMine m tx j = true ∧ edit tx j.old j.new j.ops = .idle := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-      have h' : isMine m2 tx (rJ ρ j) = true ∧ edit tx (rK ρ j.old) (rK ρ j.new) j.ops = .idle := by
-        refine ⟨?_, by rw [← edit_re hr.inj hr.zero, h.2]; rfl⟩
-        refine Eq.trans ?_ ((isMine_re (ρ := ρ) (N := 0) (m := m) (tx := tx) (j := j)).trans h.1)
-        unfold isMine
-        rw [show m2.link (rJ ρ j).c = (rM ρ 0 m).link (rJ ρ j).c from hl j.c (.inr rfl)]
-      cases e <;> first | exact h' | exact trivial
-    | raise =>
-      have h : (m.link tx.node).content = .own old := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-      have h' : (m2.link tx.node).content = .own (rK ρ old) := by rw [hl _ (.inl rfl)]; show rO ρ _ = _; rw [h]; rfl
-      cases e <;> first | exact h' | exact trivial
-    | _ => cases e <;> first | exact h.elim | exact trivial
-  | unbundle why es me =>
-    cases why with
+theorem lost_re {ρ : Nat → Nat} (hr : Map ρ) {m m2 : Mem n α} {pc : Pc n α} {ch} (hl : ∀ a, Uses ord pc a → m2.link a = rW ρ (m.link a)) :
+    Lost m2 (rPc ρ pc) ch ↔ Lost m pc ch := by
+  cases ch with
+  | fail => cases pc <;> first | exact .rfl | (rename_i tx _ _ _; cases tx <;> exact .rfl)
+  | ok =>
+    cases pc with
+    | release tx old nx path c keep ops =>
+      refine and_congr ⟨fun ⟨s, h⟩ => ?_, fun ⟨s, h⟩ => ⟨rK ρ s, by rw [rK_slot, h]; simp only [rS]⟩⟩ (not_congr ?_)
+      · rw [rK_slot] at h; obtain ⟨q, h, _⟩ := rS_pkt.mp h; exact ⟨q, h⟩
+      · rw [hl c rfl]; show (rO ρ _).inside _ _ = true ↔ _; rw [rO_inside hr.inj]
+    | unload tx old u => exact not_congr (by rw [show m2.link (rU ρ u).c = rW ρ (m.link u.c) from hl u.c rfl]; exact rW_inj hr.inj)
+    | attach tx j w q => exact not_congr (by rw [show m2.link (rJ ρ j).c = rW ρ (m.link j.c) from hl j.c rfl]; exact rW_inj hr.inj)
+    | gather tx j =>
+      refine and_congr ⟨fun h s hs => h (rK ρ s) ?_, fun h s hs => ?_⟩ ?_
+      · rw [show (rJ ρ j).old = rK ρ j.old from rfl, rK_slot]; show rS ρ (j.old.slot j.path j.c) = _; rw [hs]; simp only [rS]
+      · rw [show (rJ ρ j).old = rK ρ j.old from rfl, rK_slot] at hs; obtain ⟨q, h1, _⟩ := rS_pkt.mp hs; exact h q h1
+      · rw [show m2.link (rJ ρ j).c = rW ρ (m.link j.c) from hl j.c rfl]; exact rO_inj hr.inj (c' := .ref (dest tx.node j.path) none)
     | commit tx old nx goal =>
-      cases goal with
-      | raise =>
-        cases es with
-        | nil =>
-          have h : m.link me.node = me.wrap := by cases e <;> first | exact h | exact absurd ⟨_, _, rfl⟩ he
-          have h' : m2.link me.node = rW ρ me.wrap := by rw [hl _ rfl, h]
-          cases e <;> first | exact h' | exact trivial
-        | cons e' es => cases e <;> first | exact h.elim | exact trivial
-      | _ => cases es <;> cases e <;> first | exact h.elim | exact trivial
-    | _ => cases es <;> cases e <;> first | exact h.elim | exact trivial
-  | _ => cases e <;> first | exact h.elim | exact trivial
+      have hx : m2.link tx.node = rW ρ (m.link tx.node) := hl _ (by cases goal <;> first | exact rfl | exact .inl rfl)
+      cases tx with
+      | tree x f ops => exact not_congr (by rw [show m2.link x = _ from hx]; exact rO_inj hr.inj (c' := .own old))
+      | single x f =>
+        refine ⟨fun h q hq => ?_, fun h q hq => ?_⟩
+        · refine fun e => h (rK ρ q) (by rw [show m2.link x = rW ρ (m.link x) from hx]; show rO ρ (m.link x).content = _; rw [hq]; rfl) ?_
+          rw [rK_val, rK_val]; exact e
+        · rw [show m2.link x = _ from hx] at hq
+          have hq : rO ρ (m.link x).content = .own q := hq
+          cases hc : (m.link x).content with
+          | ref p o => rw [hc] at hq; cases hq
+          | own q' => rw [hc] at hq; cases hq; rw [rK_val, rK_val]; exact h q' hc
+    | check why => cases why <;> exact .rfl
+    | _ => exact .rfl
+  | _ => cases pc <;> first | exact .rfl | (rename_i tx _ _ _; cases tx <;> exact .rfl)
 
 /-- The event `E` is `E` under other names, too. -/
 def Keep (ord : Fin n → List (Fin n)) (E : Live n α → Event n α → Live n α → Prop) : Prop := ∀ {S : Fin n → Prop} {ρ σ} {L M L1 M1 : Live n α} {e}, Map ρ →
   Near S (rLive ρ σ L) M → (∀ a, Uses ord L.pc a → S a) → (L.pc ≠ .idle → hand ord M = hand ord L) → M1.pc = rPc ρ L1.pc → E L e L1 → E M (rV ρ e) M1
 theorem keep_snapshot {tx : Tx n α} : Keep ord (fun _ e _ => ∃ q, e = .snapshot tx q) := fun {_ ρ _ _ _ _ _ _} _ _ _ _ _ ⟨q, h⟩ => ⟨rK ρ q, by rw [h]; rfl⟩
-theorem went_re {ρ : Nat → Nat} {pc : Pc n α} {ch} : Went (rPc ρ pc) ch ↔ Went pc ch := by
-  cases pc with
-  | commit tx old nx goal => cases goal <;> exact .rfl
-  | _ => exact .rfl
 theorem keep_over {tx : Tx n α} : Keep ord (fun L e L1 => Over tx L (hand ord L) e L1) := fun {S ρ σ L M L1 M1 e} hr hN hu hh hp h => by
   have hpc : M.pc = rPc ρ L.pc := congrArg Th.pc hN.th
-  rcases h with h | ⟨h1, h2, h4, h3⟩
+  rcases h with h | ⟨h1, h2, h3⟩
   · exact .inl (by rw [h]; rfl)
-  · refine .inr ⟨hp.trans (idle_re h1), by rw [hpc, tx_re]; exact h2, ?_, ?_⟩
-    · have hi : L.pc ≠ .idle := fun h => by rw [h] at h2; cases h2
-      rw [hh hi, hpc]; exact went_re.mpr h4
-    rw [hpc]; exact threw_re hr (fun a ha => hN.link a (hu a ha)) h3
+  · refine .inr ⟨hp.trans (idle_re h1), by rw [hpc, tx_re]; exact h2, ?_⟩
+    rw [hh fun h => (by rw [h] at h2; cases h2), hpc]
+    exact fun h => h3 ((lost_re hr fun a ha => hN.link a (hu a ha)).mp h)
 
 /-! ## Runs that go on for ever -/
 
@@ -299,10 +269,10 @@ theorem hist_ends {tx : Tx n α} {E : Live n α → Event n α → Live n α →
 /-- When another thread moves, `t` stays where it is. -/
 theorem hist_stay {i} (h : H.who i ≠ t) : ((H.r (i + 1)).th t).pc = ((H.r i).th t).pc := congrArg Th.pc (hist_other h).1
 /-- A step of `t`. -/
-theorem hist_mine {i} (h : H.who i = t) : ∃ ch m', KameDag.step (H.r i).mem ((H.r i).th t).pc ch = some (m', ((H.r (i + 1)).th t).pc, H.ev i) := by
+theorem hist_mine {i} (h : H.who i = t) : ∃ m', KameDag.step (H.r i).mem ((H.r i).th t).pc (H.ch i) = some (m', ((H.r (i + 1)).th t).pc, H.ev i) := by
   obtain ⟨m', pc', b, hs, he⟩ := H.step i
   subst h
-  refine ⟨H.ch i, m', ?_⟩
+  refine ⟨m', ?_⟩
   rw [he]; dsimp only; rw [upd_same]
   rw [show (tick ((H.r i).at (H.who i)) (H.ch i) m' pc').pc = pc' from tick_pc]; exact hs
 theorem hist_ne_crashed {i} : ((H.r i).th t).pc ≠ .crashed := inv_ne_crashed (lrun_inv (hist_run i) t)
@@ -316,7 +286,7 @@ theorem hist_trying {tx : Tx n α} {i0 : Nat} (ht : Trying tx ((H.r i0).th t).pc
   | @step i hi ih =>
     rw [Nat.succ_eq_add_one]
     by_cases h : H.who i = t
-    · obtain ⟨ch, m', hs⟩ := hist_mine h
+    · obtain ⟨m', hs⟩ := hist_mine h
       rcases step_trying hs ih with h1 | ⟨q, h1⟩ | h1
       · exact h1
       · exact absurd h1 (hn i hi h q)
@@ -342,7 +312,7 @@ theorem hist_busy {tx : Tx n α} {i0 : Nat} (hl : H.Loops ord t tx i0) (ht : ((H
         have h3 : ((H.r (i + 1)).th t).pc = .snapshot tx := by
           have := congrArg Th.pc h2; exact this.symm.trans tick_pc
         rw [h3]; exact .inr rfl
-      · obtain ⟨ch, m', hs⟩ := hist_mine h
+      · obtain ⟨m', hs⟩ := hist_mine h
         rcases (step_stay hs ih).1 with h1 | h1 | h1
         · exact .inr h1
         · exact .inl h1

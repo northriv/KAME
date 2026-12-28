@@ -167,24 +167,35 @@ theorem lrun_busy {v : Fin n → α} {K : Fin n → Fin n → Bool} {es : List (
     · dsimp only at h ⊢
       rw [upd_ne _ _ ht] at h ⊢; exact ih _ h
 
+/-- A transaction that does not change the shape has no exception after the `Snapshot`. -/
+theorem busy_stuck {tx : Tx n α} {pc : Pc n α} {e} (hb : Busy tx pc) (h : Stuck tx pc e) (he : ∀ tx' q, e ≠ .snapshot tx' q) : False := by
+  cases pc with
+  | unbundle why es me =>
+    rcases hb with hb | ⟨_, _, rfl⟩
+    · cases why <;> first | exact hb.elim | (cases es <;> cases e <;> first | exact h | exact he _ _ rfl)
+    · cases es <;> cases e <;> first | exact h | exact he _ _ rfl
+  | commit =>
+    rcases hb with hb | ⟨_, rfl⟩
+    · exact hb
+    · cases e <;> first | exact h | exact he _ _ rfl
+  | _ => cases e <;> first | exact h | exact he _ _ rfl | exact hb.elim id id
+
 /-- If a transaction that does not change the shape has ended, its commit has succeeded. -/
 theorem plain_over {tx : Tx n α} (hp : Plain tx) {L L1 : Live n α} {ch e} (hb : L.pc.tx = some tx → Busy tx L.pc)
-    (hs : step L.mem L.pc ch = some (L1.mem, L1.pc, e)) {ch'} (h : Over tx L ch' e L1) : e = .commit tx := by
-  rcases h with h | ⟨h1, h2, _, h3⟩
+    (hs : step L.mem L.pc ch = some (L1.mem, L1.pc, e)) (h : Over tx L ch e L1) : e = .commit tx := by
+  rcases h with h | ⟨h1, h2, h3⟩
   · exact h
-  · exfalso
-    have hb := hb h2
-    rcases step_busy hp hs hb with h4 | h4 | h4
-    · rw [h1] at h4; exact h4.elim id id
-    · cases hpc : L.pc <;> rw [hpc] at hb h3
-      case commit =>
-        rcases hb with hb | ⟨_, rfl⟩
-        · exact hb
-        · cases e <;> first | exact h3 | exact h4.2 _ _ rfl
-      case unbundle why es me =>
-        rcases hb with hb | ⟨_, _, rfl⟩
-        · cases why <;> first | exact hb.elim | (cases e <;> first | exact h3 | exact h4.2 _ _ rfl)
-        · cases e <;> first | exact h3 | exact h4.2 _ _ rfl
-      all_goals cases e <;> first | exact h3 | exact h4.2 _ _ rfl | exact hb.elim id id
-    · rw [h1] at h4; cases h4
+  rw [h1] at hs
+  rcases idle_why hs h2 with h | h | ⟨_, h⟩
+  · exact h
+  · exact absurd h.1 h3
+  exfalso
+  have hb := hb h2
+  by_cases he : ∃ tx' q, e = .snapshot tx' q
+  · obtain ⟨tx', q, rfl⟩ := he
+    have h : (begin tx q).1 = .idle := by cases hpc : L.pc <;> rw [hpc] at h <;> exact h.2
+    cases tx with
+    | single => cases h
+    | tree x f ops => have hp : ops = [] := hp; subst hp; cases h
+  · exact busy_stuck hb h fun _ _ e => he ⟨_, _, e⟩
 end KameLive

@@ -32,7 +32,7 @@ That is for a person to do, and this file is meant to help.
 | | Beside the C++ | Then | The rest is the proof |
 |---|---|---|---|
 | Safety | `KameDag/Model.lean` (850 lines) | `KameDag/Spec.lean` (70 lines), the statements in `KameDag/Theorems.lean`, and in `KameDag/Paper.lean` for the invariants of the paper | 5,000 lines |
-| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (180 lines), and the statements in `KameLive/Theorems.lean` | 10,300 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
+| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (165 lines), and the statements in `KameLive/Theorems.lean` | 10,500 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
 | Own copies | `Act` in `KameOwn/Model.lean` (85 lines) | the statements in `KameOwn/Theorems.lean`, and the last one in `KameDag/Own.lean` | 1,700 lines |
 
 There is no need to read the proofs.
@@ -149,14 +149,22 @@ Theorems 10 to 12 are about other threads that go on for ever.
 13. `again_ends`: any transaction that a thread alone repeats ends after a finite number of steps, with a commit
     or an exception, whatever `release()`s and online insertions it has.  It does not lose for ever.
 
-An exception (`Threw`) means that the transaction cannot go on because of what it does itself, however often it
+An exception means that the transaction cannot go on because of what it does itself, however often it
 is tried: a path that leads nowhere, inserting a node twice into one parent, releasing a node that it has
 inserted online and changed, and so on.  In the last case the C++ throws after a commit in the middle has succeeded;
 if that commit is lost, it is not an exception.
 
-A step that loses to another thread, and so leads back to the beginning of the attempt, is not an end (`Went`).  The
-definition before 2026-12-28 did not look at which step was taken, and counted some of these as ends in transactions
-with `release()` or online insertion.  For those, 11 and 12 said less than is written here.
+A step that loses to another thread, and so leads back to the beginning of the attempt, is not an end.  `Lost` lists
+those steps.  The end (`Over`) is a commit that succeeded, or any other step that leads to `idle`.  `idle_why`
+(`KameLive/Local.lean`) proves that the list is right, so there is no need to hold it beside the C++: a step that leads
+to `idle` is a commit, or a loss, which changes nothing in shared memory, or an exception as above.  With any of 11
+changes to the list, that proof fails.
+
+The definition was corrected twice on 2026-12-28.  The first did not look at which step was taken, and counted some
+losses as ends in transactions with `release()` or online insertion.  For those, 11 and 12 said less than is written
+here.  The second listed the exceptions, and missed two cases, both after a step that leaves out collecting the child of
+an online insertion (`.collide`).  That took nothing from the theorems.  As far as can be told from the code, no run of
+the C++ gets to these two.
 
 Hypotheses: the shape has no cycle; the C++ lists every child; and a CAS does not fail if the wrapper is the
 expected one.  In 11 to 13, the transaction does not try to insert online its own root or a node above it

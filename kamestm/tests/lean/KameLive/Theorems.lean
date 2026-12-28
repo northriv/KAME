@@ -102,8 +102,8 @@ theorem any_ends_mid {es : List (Fin k × Event n α)} {s : All n k α} (h : LRu
 /-- **Theorem 13 (any transaction that a thread alone repeats ends with a commit or an exception).**  It may have any
 number of `release()`s and online insertions in any order.  From anywhere inside `tx`, and from `idle` too, repeating
 `tx` with `loop` leads to the end of `tx` (`Over`) after a finite number of steps.  A step that loses, and leads to a
-retry, is not an end (`Went`).  It does not lose for ever.  `Threw` says when it is an exception: when it cannot go on
-because of what the transaction does itself.  A transaction that does not change the shape has none. -/
+retry, is not an end (`Lost`).  It does not lose for ever.  There is an exception when it cannot go on because of what
+the transaction does itself (`idle_why`).  A transaction that does not change the shape has none. -/
 theorem again_ends {es : List (Fin k × Event n α)} {s : All n k α} (h : LRun v K es s) {t : Fin k} {tx : Tx n α}
     (ht : (s.th t).pc = .idle ∨ (s.th t).pc.tx = some tx) (hac : Acyclic (replay ⟨v, K⟩ es)) (hs : Sound (replay ⟨v, K⟩ es) tx)
     {ord : Fin n → List (Fin n)} (hord : ∀ a c, (replay ⟨v, K⟩ es).kid a c = true → c ∈ ord a) :
@@ -149,13 +149,13 @@ theorem ends_or_fought (ht : ((H.r i0).th t).pc = .idle ∨ ((H.r i0).th t).pc.t
     obtain ⟨rk, hrk⟩ := exists_rank (hac i)
     exact comes_over hrk (fun a c _ => hord a c) (hs i) (lrun_inv (hist_run i) t) (hist_busy hl ht i hi)
   obtain ⟨i, h1, h2, h3, h4⟩ := hist_ends keep_over often hl hc h
-  refine ⟨i, h1, h2, h4.imp id fun ⟨h5, h6, h7, h8⟩ => ⟨h5, h6, ?_, h8⟩⟩
+  refine ⟨i, h1, h2, h4.imp id fun ⟨h5, h6, h7⟩ => ⟨h5, h6, ?_⟩⟩
   rw [(hl i h1 h2 h3).2 fun h => by rw [show ((H.r i).at t).pc = .idle from h] at h6; cases h6]; exact h7
 
 /-- A transaction that does not change the shape ends only with a successful commit. -/
 theorem plain_commits (hplain : Plain tx) (h : H.Ends t tx i0) : H.Commits t tx i0 := by
   obtain ⟨i, h1, h2, h3⟩ := h
-  obtain ⟨ch, m', hs⟩ := hist_mine h2
+  obtain ⟨m', hs⟩ := hist_mine h2
   refine ⟨i, h1, h2, ?_⟩
   rcases h3 with h3 | h3
   · exact h3

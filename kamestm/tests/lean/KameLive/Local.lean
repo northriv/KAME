@@ -426,4 +426,186 @@ theorem ser_written {L : Live n α} {ch m' pc' e a} (h : step L.mem L.pc ch = so
     cases ch <;> (try exact fun hs => absurd rfl hs) <;> simp only [step] at h <;> (repeat' split at h) <;> (try cases h) <;>
       dsimp only <;> (repeat' split) <;> first | exact goal rfl | exact fun hs => absurd rfl hs | (rename_i hn; exact absurd rfl hn)
 
+
+/-! ## Steps that lead to `idle` -/
+
+/-- `tx` cannot go on because of what it does itself: `edit` returns `idle` for the rest of its changes.  The last two are
+where a child that it has inserted online and changed was to be released, and the commit in the middle succeeded. -/
+def Stuck (tx : Tx n α) : Pc n α → Event n α → Prop
+  -- right after the `Snapshot`
+  | _, .snapshot tx' q => tx' = tx ∧ (begin tx q).1 = .idle
+  | .release _ old new _ _ _ ops, _ => edit tx old new ops = .idle
+  | .unload _ old u, _ => edit tx old u.new u.ops = .idle
+  | .gather _ j, _ | .commit _ _ _ (.online j), _ => edit tx j.old j.new j.ops = .idle
+  | .attach _ j _ q, _ => ∃ new, j.new.edit (fun r => some (r.set j.c (.pkt q))) j.path = some new ∧ edit tx j.old new j.ops = .idle
+  | .commit _ _ _ .raise, _ | .unbundle (.commit _ _ _ .raise) [] _, _ => True
+  | _, _ => False
+
+theorem begin_idle {tx : Tx n α} {q} {pc : Pc n α} (h : (begin tx q).1 = .idle) : Stuck tx pc (begin tx q).2 := by
+  cases pc <;> exact ⟨rfl, h⟩
+theorem bundled_idle {tx : Tx n α} {outer x w q} {pc : Pc n α} (h : (bundled tx outer x w q).1 = .idle) : Stuck tx pc (bundled tx outer x w q).2 := by
+  cases outer with
+  | snapshot => exact begin_idle h
+  | _ => cases h
+theorem gathered_ne {tx : Tx n α} {j w q} : gathered tx j w q ≠ .idle := by unfold gathered; split <;> nofun
+theorem giveUp_ne {tx : Tx n α} {outer} : giveUp tx outer ≠ .idle := by cases outer <;> nofun
+theorem again_ne {why : Why n α} : why.again ≠ .idle := by cases why <;> nofun
+theorem some_pc {β γ δ : Type} {m : β} {r : γ × δ} {m' p e} (h : some (m, r.1, r.2) = some (m', p, e)) : m = m' ∧ r.1 = p ∧ r.2 = e := by
+  cases h; exact ⟨rfl, rfl, rfl⟩
+theorem some_pc' {β γ δ : Type} {m : β} {a : γ} {b : δ} {m' p e} (h : some (m, a, b) = some (m', p, e)) : m = m' ∧ a = p ∧ b = e := by
+  cases h; exact ⟨rfl, rfl, rfl⟩
+
+/-- **A step that leads to `idle` is a commit, a loss, or an exception.**  A loss changes nothing in shared memory.  If it
+is neither a loss nor a commit, then the transaction cannot go on with the rest of its changes, or it wanted to release
+a child that it has inserted online and changed, and its commit in the middle succeeded.  So `Over` does not count a
+loss as an end, nor does it miss an exception. -/
+theorem idle_why {m m' : Mem n α} {pc : Pc n α} {ch e} {tx : Tx n α} (h : step m pc ch = some (m', .idle, e)) (ht : pc.tx = some tx) :
+    e = .commit tx ∨ (Lost m pc ch ∧ m' = m) ∨ (¬ Lost m pc ch ∧ Stuck tx pc e) := by
+  have done {m1 : Mem n α} {old nx ops} (hl : ¬ Lost m pc ch) (h : some (m1, edit tx old nx ops, Event.silent) = some (m', .idle, e))
+      (hs : edit tx old nx ops = .idle → Stuck tx pc .silent) : e = .commit tx ∨ (Lost m pc ch ∧ m' = m) ∨ (¬ Lost m pc ch ∧ Stuck tx pc e) := by
+    obtain ⟨_, h1, h2⟩ := some_pc' h; subst h2; exact .inr (.inr ⟨hl, hs h1⟩)
+  cases pc with
+  | idle | crashed => cases ht
+  | snapshot =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | exact .inr (.inr ⟨id, (some_pc h).2.2 ▸ begin_idle (some_pc h).2.1⟩)
+  | enter =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | exact .inr (.inr ⟨id, (some_pc h).2.2 ▸ bundled_idle (some_pc h).2.1⟩)
+      | exact absurd (some_pc' h).2.1 giveUp_ne
+  | collect =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | exact absurd (some_pc' h).2.1 giveUp_ne
+      | (have := (some_pc' h).2.1; revert this; split <;> nofun)
+  | phase3 =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | exact .inr (.inr ⟨id, (some_pc h).2.2 ▸ bundled_idle (some_pc h).2.1⟩)
+      | exact absurd (some_pc' h).2.1 giveUp_ne
+  | disturbed =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | exact absurd (some_pc' h).2.1 giveUp_ne
+  | release tx1 old nx path c keep ops =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | (cases h; exact .inr (.inl ⟨trivial, rfl⟩))
+      | (rename_i s h1 h2; cases h; exact .inr (.inl ⟨⟨⟨s, h1⟩, h2⟩, rfl⟩))
+      | (rename_i h1 _; exact done (fun ⟨⟨s, h2⟩, _⟩ => h1 s h2) h id)
+  | unload tx1 old u =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | (cases h; exact .inr (.inl ⟨trivial, rfl⟩))
+      | (rename_i h1; cases h; exact .inr (.inl ⟨h1, rfl⟩))
+      | (rename_i h1; exact done (fun h2 => h2 h1) h id)
+  | attach tx1 j w q =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | (cases h; exact .inr (.inl ⟨trivial, rfl⟩))
+      | (rename_i h1; cases h; exact .inr (.inl ⟨h1, rfl⟩))
+      | (rename_i h1 _ _ h3; exact done (fun h2 => h2 h1) h fun h4 => ⟨_, h3, h4⟩)
+  | gather tx1 j =>
+    cases ht; cases ch with
+    | collide => exact done id h id
+    | fail => cases h; exact .inr (.inl ⟨trivial, rfl⟩)
+    | ok =>
+      simp only [step] at h
+      cases hs : j.old.slot j.path j.c with
+      | pkt s => rw [hs] at h; exact done (fun h1 => h1.1 s hs) h id
+      | _ =>
+        rw [hs] at h
+        cases hc : (m.link j.c).content with
+        | own q => rw [hc] at h; exact absurd (some_pc' h).2.1 gathered_ne
+        | ref p keep =>
+          rw [hc] at h; dsimp only at h
+          split at h
+          · rename_i hp
+            cases keep with
+            | none => cases h; exact .inr (.inl ⟨⟨fun s e => (by rw [hs] at e; cases e), by rw [hc, hp]⟩, rfl⟩)
+            | some q => dsimp only at h; have h := (some_pc' h).2.1; split at h <;> first | (cases h; done) | exact absurd h gathered_ne
+          · cases h
+    | _ => cases h
+  | commit tx1 old nx goal =>
+    cases ht
+    cases ch with
+    | fail =>
+      have h : some (m, (Pc.idle : Pc n α), Event.silent) = some (m', Pc.idle, e) := by cases tx <;> cases goal <;> exact h
+      cases h; exact .inr (.inl ⟨by cases tx <;> trivial, rfl⟩)
+    | collide =>
+      cases tx <;> cases goal <;> first | (cases h; done) | exact done id h id
+    | ok =>
+      cases tx with
+      | tree x f ops =>
+        simp only [step] at h
+        cases hc : (m.link x).content with
+        | ref => rw [hc] at h; cases h
+        | own q =>
+          rw [hc] at h; dsimp only at h
+          split at h
+          · rename_i hq; subst hq
+            cases goal with
+            | done => cases h; exact .inl rfl
+            | raise => cases h; exact .inr (.inr ⟨fun h => h hc, trivial⟩)
+            | _ => cases h
+          · rename_i hq; cases h; exact .inr (.inl ⟨fun e => by rw [hc] at e; cases e; exact hq rfl, rfl⟩)
+      | single x f =>
+        simp only [step] at h
+        cases hc : (m.link x).content with
+        | ref => rw [hc] at h; cases h
+        | own q =>
+          rw [hc] at h; dsimp only at h
+          split at h
+          · cases h; exact .inl rfl
+          · rename_i hq; cases h; exact .inr (.inl ⟨fun r e => by rw [hc] at e; cases e; exact hq, rfl⟩)
+    | _ => cases tx <;> cases goal <;> cases h
+  | climb =>
+    cases ht; cases ch <;> simp only [step] at h <;> (repeat' split at h) <;> first
+      | (cases h; done)
+      | exact absurd (some_pc' h).2.1 again_ne
+  | check why up es todo =>
+    cases ht; cases ch with
+    | fail => exact absurd (some_pc' h).2.1 again_ne
+    | ok =>
+      have key : ∀ {l : List (Entry n α)} {me : Level n α}, some (m, (arrive why l me).1, (arrive why l me).2) = some (m', Pc.idle, e) →
+          e = .commit why.tx ∨ (Lost m (.check why up es todo) .ok ∧ m' = m) ∨ (¬ Lost m (.check why up es todo) .ok ∧ Stuck why.tx (.check why up es todo) e) := fun {l me} h => by
+        obtain ⟨h1, h2, h3⟩ := some_pc h
+        cases why with
+        | snapshot tx => simp only [arrive] at h2; split at h2 <;> first | (rename_i h4; rw [← h3]; simp only [arrive]; rw [ite_eq_left h4]; exact .inr (.inr ⟨id, begin_idle h2⟩)) | cases h2
+        | commit tx old nx goal => exact .inr (.inl ⟨trivial, h1.symm⟩)
+        | _ => cases h2
+      show e = .commit why.tx ∨ (Lost m (.check why up es todo) .ok ∧ m' = m) ∨ (¬ Lost m (.check why up es todo) .ok ∧ Stuck why.tx (.check why up es todo) e)
+      simp only [step] at h
+      (repeat' split at h) <;> first | (cases h; done) | exact absurd (some_pc' h).2.1 again_ne | exact key h
+    | _ => cases h
+  | unbundle why es me =>
+    cases ht; cases ch with
+    | fail =>
+      cases why <;> cases es <;> first | (cases h; done) | (cases h; exact .inr (.inl ⟨trivial, rfl⟩))
+    | collide =>
+      cases why <;> simp only [step] at h <;> (repeat' split at h) <;> cases h
+    | ok =>
+      cases es with
+      | cons e1 es =>
+        simp only [step] at h
+        (repeat' split at h) <;> first | (cases h; done) | exact absurd (some_pc' h).2.1 again_ne
+      | nil =>
+        simp only [step] at h
+        split at h
+        · cases why with
+          | commit tx old nx goal =>
+            cases tx with
+            | single => cases h
+            | tree x f ops =>
+              cases goal with
+              | done => cases h; exact .inl rfl
+              | raise => cases h; exact .inr (.inr ⟨id, trivial⟩)
+              | _ => cases h
+          | collect => have h := (some_pc' h).2.1; split at h <;> cases h
+          | online => exact absurd (some_pc' h).2.1 gathered_ne
+          | _ => cases h
+        · cases h
+    | _ => cases h
 end KameLive

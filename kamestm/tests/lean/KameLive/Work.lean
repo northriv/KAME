@@ -205,7 +205,7 @@ theorem mine_ok {L : Live n α} {j : Job n α} (hi : Inv t w L) (hpc : L.pc = .c
 
 /-- The last step: the commit succeeds, or there is an exception. -/
 def Ended (ord : Fin n → List (Fin n)) (tx : Tx n α) (L L' : Live n α) (e : Event n α) : Prop :=
-  e = .commit tx ∨ (L'.pc = .idle ∧ Went L.pc (hand ord L) ∧ Threw L.mem L.pc e)
+  e = .commit tx ∨ (L'.pc = .idle ∧ ¬ Lost L.mem L.pc (hand ord L))
 theorem hand_eq {L : Live n α} {r} (h : step L.mem L.pc (choose ord L) = some r) : hand ord L = choose ord L := by
   unfold hand; rw [h]; rfl
 /-- It ends, or it loses with the weight of the gaps less than `W0`. -/
@@ -214,13 +214,15 @@ def Fins (ord : Fin n → List (Fin n)) (tx : Tx n α) (ix : Fin n → Nat) (W0 
 theorem Fins.back {tx : Tx n α} {L L1 : Live n α} (hr : Reach ord L L1) (h : Fins ord tx ix W0 L1) : Fins ord tx ix W0 L := by
   obtain ⟨L2, h1, h2⟩ := h; exact ⟨L2, hr.trans h1, h2⟩
 /-- The step that went on to the next change: if that led to `idle`, it was an exception. -/
-theorem Fins.step {tx : Tx n α} {L L1 : Live n α} (hn : KameLive.next ord L = some (L1, .silent)) (hw : Went L.pc (hand ord L)) (ht : L1.pc = .idle → Threw L.mem L.pc .silent)
+theorem Fins.step {tx : Tx n α} {L L1 : Live n α} (hn : KameLive.next ord L = some (L1, .silent)) (ht : ¬ Lost L.mem L.pc (hand ord L))
     (h : L1.pc = .idle ∨ Fins ord tx ix W0 L1) : Fins ord tx ix W0 L := by
   rcases h with h | h
-  · exact ⟨L, .refl, .inl ⟨L1, _, hn, .inr ⟨h, hw, ht h⟩⟩⟩
+  · exact ⟨L, .refl, .inl ⟨L1, _, hn, .inr ⟨h, ht⟩⟩⟩
   · exact h.back (.one hn)
 
-theorem gather_went {L : Live n α} {tx j} (hpc : L.pc = .gather tx j) : Went L.pc (hand ord L) := by
+/-! Steps that have not lost. -/
+theorem gather_wins {L : Live n α} {tx j} (hpc : L.pc = .gather tx j)
+    (hl : (∀ s, j.old.slot j.path j.c ≠ .pkt s) → (L.mem.link j.c).content ≠ .ref (dest tx.node j.path) none) : ¬ Lost L.mem L.pc (hand ord L) := by
   have h : ∃ r, step L.mem L.pc (choose ord L) = some r := by
     unfold choose; rw [hpc]; dsimp only
     split
@@ -228,25 +230,29 @@ theorem gather_went {L : Live n α} {tx j} (hpc : L.pc = .gather tx j) : Went L.
     · simp only [step]; repeat' split
       all_goals exact ⟨_, rfl⟩
   obtain ⟨r, h⟩ := h
-  rw [hand_eq h, hpc]; unfold choose; rw [hpc]; dsimp only; split <;> nofun
-theorem release_went {L : Live n α} {tx old nx path c keep ops} (hpc : L.pc = .release tx old nx path c keep ops) : Went L.pc (hand ord L) := by
+  rw [hand_eq h, hpc]; unfold choose; rw [hpc]; dsimp only
+  split
+  · exact id
+  · exact fun h => hl h.1 h.2
+theorem release_wins {L : Live n α} {tx old nx path c keep ops} (hpc : L.pc = .release tx old nx path c keep ops) (hsl : ∀ s, old.slot path c ≠ .pkt s) :
+    ¬ Lost L.mem L.pc (hand ord L) := by
   have hc : choose ord L = .ok := by unfold choose; rw [hpc]
   have h : ∃ r, step L.mem L.pc (choose ord L) = some r := by
     rw [hc, hpc]; simp only [step]; repeat' split
     all_goals exact ⟨_, rfl⟩
   obtain ⟨r, h⟩ := h
-  rw [hand_eq h, hc, hpc]; nofun
-theorem raise_went {L : Live n α} {old old' nx} (hpc : L.pc = .commit (.tree x f ops0) old nx .raise) (hq : (L.mem.link x).content = .own old') :
-    Went L.pc (hand ord L) := by
+  rw [hand_eq h, hc, hpc]; exact fun ⟨⟨s, h⟩, _⟩ => hsl s h
+theorem raise_wins {L : Live n α} {old nx} (hpc : L.pc = .commit (.tree x f ops0) old nx .raise) (hq : (L.mem.link x).content = .own old) :
+    ¬ Lost L.mem L.pc (hand ord L) := by
   have hc : choose ord L = .ok := by unfold choose; rw [hpc]
   have h : ∃ r, step L.mem L.pc (choose ord L) = some r := by
     rw [hc, hpc]; simp only [step]; rw [hq]; dsimp only; split <;> exact ⟨_, rfl⟩
   obtain ⟨r, h⟩ := h
-  rw [hand_eq h, hc, hpc]; nofun
-theorem skip_went {L : Live n α} {old nx j} (hpc : L.pc = .commit (.tree x f ops0) old nx (.online j)) (hc : choose ord L = .collide) :
-    Went L.pc (hand ord L) := by
+  rw [hand_eq h, hc, hpc]; exact fun h => h hq
+theorem skip_wins {L : Live n α} {old nx j} (hpc : L.pc = .commit (.tree x f ops0) old nx (.online j)) (hc : choose ord L = .collide) :
+    ¬ Lost L.mem L.pc (hand ord L) := by
   have hs : step L.mem L.pc (choose ord L) = some (L.mem, edit (.tree x f ops0) j.old j.new j.ops, .silent) := by rw [hc, hpc]; rfl
-  rw [hand_eq hs, hc, hpc]; rfl
+  rw [hand_eq hs, hc, hpc]; exact id
 
 /-- The root was replaced, and it has lost already. -/
 structure Beaten (ix : Fin n → Nat) (W0 : Nat) (x : Fin n) (L : Live n α) (old : Packet n α) : Prop where
@@ -366,7 +372,7 @@ theorem unload_fin {N} (hK : Cont ord t w x f ops0 W0 N) {L : Live n α} {old} {
       subst this
       cases h6.det (hiff.mp h3); exact absurd h4 (h7 s1)
     · exact ⟨kept_side hi.good.latest (fun h => hiff.mp h) e hb, by unfold par; rw [m1, set_ne e], htg b e⟩
-  exact Fins.step n1 (by rw [hand_eq hs, hc, hpc]; nofun) (fun _ => by rw [hpc]; exact hl) (hK L1 old u.new u.ops done hj hops i1 p1
+  exact Fins.step n1 (by rw [hand_eq hs, hc, hpc]; exact fun h => h hl) (hK L1 old u.new u.ops done hj hops i1 p1
     (hw.keeps hkp (by rw [m1]; exact hiff.mp hw.latest) fun _ => by unfold par; rw [m1, set_ne (Ne.symm hcx)]; exact hx))
 
 /-- Attaches the child collected. -/
@@ -398,7 +404,7 @@ theorem attach_fin {N} (hK : Cont ord t w x f ops0 W0 N) {L : Live n α} {j : Jo
     rw [m1] at hb; exact kept_side hi.good.latest (fun h => hiff.mp h) e hb
   have hpar : ∀ b, b ≠ j.c → par L1.mem b = par L.mem b := fun b e => by unfold par; rw [m1, set_ne e]
   have hmem : ∀ {op : Op n α}, op ∈ done ++ [⟨j.path, .online j.c⟩] ↔ op ∈ done ∨ op = ⟨j.path, .online j.c⟩ := by simp
-  refine Fins.step n1 (by rw [hand_eq hs, hc, hpc]; nofun) (fun _ => by rw [hpc]; exact hl) (hK L1 j.old new j.ops (done ++ [⟨j.path, .online j.c⟩]) hj (by rw [hops]; simp) i1
+  refine Fins.step n1 (by rw [hand_eq hs, hc, hpc]; exact fun h => h hl) (hK L1 j.old new j.ops (done ++ [⟨j.path, .online j.c⟩]) hj (by rw [hops]; simp) i1
     p1 ⟨by rw [m1]; exact hiff.mp hw.latest, fun _ => (hpar x (Ne.symm hcx)).trans hx, fun b hb ⟨p, ho⟩ => ?_, fun b hb ht => ?_, ?_⟩)
   · by_cases e : b = j.c
     · subst e; exact htg.1
@@ -457,17 +463,14 @@ theorem gather_fin {N} (hK : Cont ord t w x f ops0 W0 N) {L : Live n α} {j : Jo
             rw [slot_get hr] at h
             exact absurd hk (pinned_not_kept (hm.get_settled hq hs.1 _ _ hr _ _ h) (hm.get_latest hq hs.1 _ _ hr) h)
         · exact h hk
-      refine Fins.step n1 (gather_went p1) (fun _ => ?_) (hK L2 j.old j.new j.ops (done ++ [⟨j.path, .online j.c⟩]) hj (by rw [hops]; simp) (i1.next n1)
+      refine Fins.step n1 (gather_wins p1 ?_) (hK L2 j.old j.new j.ops (done ++ [⟨j.path, .online j.c⟩]) hj (by rw [hops]; simp) (i1.next n1)
         p2 ⟨hw2.latest, fun _ => by rw [b1.mem]; exact hx1, fun b hb ⟨p, ho⟩ => ?_, fun b hb ht => ?_, ?_⟩)
-      · rw [p1]
-        by_cases hsl : ∃ s, j.old.slot j.path j.c = .pkt s
-        · exact .inl hsl
-        · refine .inr fun hc => ?_
-          obtain ⟨r0, h1, h2, _⟩ := gather_spot i1 p1 hq fun s e => hsl ⟨s, e⟩
-          obtain ⟨q, hq2⟩ := i1.good.latest j.c
-          rcases hq2.of_ref hc h1 with h3 | ⟨_, h3⟩
-          · exact h2 _ h3
-          · cases h3
+      · intro hsl hc
+        obtain ⟨r0, h1, h2, _⟩ := gather_spot i1 p1 hq hsl
+        obtain ⟨q, hq2⟩ := i1.good.latest j.c
+        rcases hq2.of_ref hc h1 with h3 | ⟨_, h3⟩
+        · exact h2 _ h3
+        · cases h3
       · by_cases e : b = j.c
         · subst e; exact hkt hb
         · refine hw2.on b hb ⟨p, (hmem.mp ho).resolve_right fun e' => ?_⟩
@@ -601,13 +604,13 @@ theorem release_fin {N} (hK : Cont ord t w x f ops0 W0 N) {L : Live n α} {old n
     obtain ⟨q0, hq0⟩ := own_of_par hx
     cases Latest.det (.own hq0) hq
     rcases h with ⟨h, hl⟩ | ⟨h, _⟩
-    · exact Fins.step n1 (release_went hpc) (fun _ => by rw [hpc]; exact ⟨hsl, hl⟩) (hK L1 _ nx ops done hj hops i1 h hw1)
+    · exact Fins.step n1 (release_wins hpc hsl) (hK L1 _ nx ops done hj hops i1 h hw1)
     · -- changed since it was inserted: the commit in the middle succeeds, and an exception ends it
       have hq1 : (L1.mem.link x).content = .own old := by rw [b1.mem]; exact hq0
       have hn := next_eq (ord := ord) (L := L1) (m' := L1.mem.set x (.own (old.renew L1.mem.next []))) (pc' := .idle) (e := .silent)
         (by rw [h]; nofun) (by
           rw [show choose ord L1 = .ok by unfold choose; rw [h], h]; simp only [step]; rw [hq1]; exact ite_eq_left rfl)
-      exact Fins.back (.one n1) ⟨L1, .refl, .inl ⟨_, _, hn, .inr ⟨tick_pc, raise_went h hq1, by rw [h]; exact hq1⟩⟩⟩
+      exact Fins.back (.one n1) ⟨L1, .refl, .inl ⟨_, _, hn, .inr ⟨tick_pc, raise_wins h hq1⟩⟩⟩
 
 /-- From where it goes on with the changes, it ends. -/
 theorem cont_all (hact : ∀ p c, (⟨p, .online c⟩ : Op n α) ∈ ops0 → ∃ rk : Fin n → Nat, Acts ord rk t w c ∧ rk c < rk x) :
@@ -634,9 +637,8 @@ theorem cont_all (hact : ∀ p c, (⟨p, .online c⟩ : Op n α) ∈ ops0 → �
         have hw1 := hw.same b1
         have hkt := mine_ok (j := ⟨old, nx', path, c, ops'⟩) hi hpc hw.latest hcx h2 (hw.on c) hmi
         have hmem : ∀ {op : Op n α}, op ∈ d' ++ [⟨path, .online c⟩] ↔ op ∈ d' ∨ op = ⟨path, .online c⟩ := by simp
-        refine Fins.step n1 (skip_went hpc hc) (fun h => ?_) (ih L1 old nx' ops' (d' ++ [⟨path, .online c⟩]) (by omega) (by rw [h2]; simp) i1 p1
+        refine Fins.step n1 (skip_wins hpc hc) (ih L1 old nx' ops' (d' ++ [⟨path, .online c⟩]) (by omega) (by rw [h2]; simp) i1 p1
           ⟨hw1.latest, hw1.own, fun b hb ⟨p, ho⟩ => ?_, fun b hb ht => ?_, ?_⟩)
-        · rw [hpc]; exact ⟨hmi, p1.symm.trans h⟩
         · by_cases e : b = c
           · subst e; rw [b1.mem] at hb; rw [b1.tg]; exact hkt hb
           · refine hw1.on b hb ⟨p, (hmem.mp ho).resolve_right fun e' => ?_⟩

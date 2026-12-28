@@ -239,41 +239,28 @@ def Sound (w : World n α) : Tx n α → Prop
   | .tree x _ ops => ∀ path c, ⟨path, .online c⟩ ∈ ops → ¬ w.below c x
   | .single _ _ => True
 
-/-- Was the step that led to `idle` without a commit an exception of the C++?  `m` is shared memory before the step.
-`Went` checks separately that the step did not lose.  It is an exception if the transaction cannot go on because of
-what it does itself: the path leads nowhere, the node to insert is a child already, the node to write to cannot be
-seen, a node that it has inserted online and changed is released, and so on (where `edit` returns `idle`). -/
-def Threw (m : Mem n α) : Pc n α → Event n α → Prop
-  -- has the `Snapshot`, and went on to the changes at once
-  | _, .snapshot _ _ => True
-  -- released a child inserted online, and went on to the next change (the child is as it was inserted)
-  | .release tx old _ path c keep _, _ => (∀ s, old.slot path c ≠ .pkt s) ∧ (m.link c).content.left (dest tx.node path) keep = true
-  -- tried to release a child that it had inserted online and changed since.  The commit in the middle (`renewRoot`) has
-  -- succeeded, so there is an exception.  The second is for a root bundled into a parent (the CAS that takes it out is
-  -- the commit too)
-  | .commit tx old _ .raise, _ => (m.link tx.node).content = .own old
-  | .unbundle (.commit _ _ _ .raise) [] me, _ => m.link me.node = me.wrap
-  -- has left the packet with the child released, or has attached the child, and went on to the next change
-  | .unload _ _ u, _ => m.link u.c = u.wrap
-  | .attach _ j w _, _ => m.link j.c = w
-  -- the child to insert was in this transaction already, and it went on to the next change
-  | .commit tx _ _ (.online j), _ => isMine m tx j = true ∧ edit tx j.old j.new j.ops = .idle
-  -- left the slot null and went on to the next change (if another thread has inserted the child before, it has lost)
-  | .gather tx j, _ => (∃ s, j.old.slot j.path j.c = .pkt s) ∨ (m.link j.c).content ≠ .ref (dest tx.node j.path) none
+/-- A step that loses to another thread, and leads to a retry: one that failed (`.fail`), or one whose CAS or read met
+something that had been replaced.  In the C++, this is where `commit()`, `insert()` and `release()` return `false`.  `m`
+is shared memory before the step.  It says nothing about steps that do not lead to `idle`. -/
+def Lost (m : Mem n α) : Pc n α → Choice n α → Prop
+  | _, .fail => True
+  -- commit, also in the middle: the packet of the root is not that of the `Snapshot`.  `SingleTransaction` compares only the payload
+  | .commit (.tree x _ _) old _ _, .ok => (m.link x).content ≠ .own old
+  | .commit (.single x _) old _ _, .ok => ∀ q, (m.link x).content = .own q → q.val ≠ old.val
+  | .check (.commit ..) _ _ _, .ok => True               -- the root was bundled in a parent
+  -- `release()`: the child is no longer in the parent as it was; or it was replaced before its packet was left with it
+  | .release tx old _ path c keep _, .ok => (∃ s, old.slot path c = .pkt s) ∧ (m.link c).content.inside (dest tx.node path) keep ≠ true
+  | .unload _ _ u, .ok => m.link u.c ≠ u.wrap
+  -- online insertion: another thread has inserted it first; or the child was replaced before it was attached
+  | .gather tx j, .ok => (∀ s, j.old.slot j.path j.c ≠ .pkt s) ∧ (m.link j.c).content = .ref (dest tx.node j.path) none
+  | .attach _ j w _, .ok => m.link j.c ≠ w
   | _, _ => False
 
-/-- Not a step that lost to another thread and leads to a retry.  Those are a CAS or a read that failed (`.fail`), and a
-commit in the middle of an online insertion whose CAS did not hold.  If it does hold, it does not lead to `idle`, so
-only the step that skips that commit (`.collide`) is left.  For the other commits, `unload` and `attach`, `Threw` sees
-to it that the CAS held. -/
-def Went : Pc n α → Choice n α → Prop
-  | .commit _ _ _ (.online _), ch => ch = .collide
-  | _, ch => ch ≠ .fail
-
-/-- The step that ends `tx`: the commit succeeded, or an exception led from inside `tx` to `idle`.  A step that lost and
-led back to `idle` is not an end. -/
+/-- The step that ends `tx`: the commit succeeded, or it led from inside `tx` to `idle` without having lost (an
+exception).  `idle_why` (`Local.lean`) proves that this is so only when the transaction cannot go on because of what it
+does itself. -/
 def Over (tx : Tx n α) (L : Live n α) (ch : Choice n α) (e : Event n α) (L1 : Live n α) : Prop :=
-  e = .commit tx ∨ (L1.pc = .idle ∧ L.pc.tx = some tx ∧ Went L.pc ch ∧ Threw L.mem L.pc e)
+  e = .commit tx ∨ (L1.pc = .idle ∧ L.pc.tx = some tx ∧ ¬ Lost L.mem L.pc ch)
 
 /-! ## When the other threads go on -/
 
