@@ -1,4 +1,4 @@
-import KameLive.Plain
+import KameLive.Look
 /-!
 # The theorems: every transaction ends
 
@@ -144,13 +144,7 @@ theorem ends_or_fought (ht : ((H.r i0).th t).pc = .idle ∨ ((H.r i0).th t).pc.t
     (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t) (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : ∀ i, Sound (replay ⟨v, K⟩ (H.events i)) tx)
     (hord : ∀ a c, c ∈ ord a) (never : ¬ H.Ends t tx i0) :
     ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a := by
-  refine Classical.byContradiction fun h => never ?_
-  have hc : ∀ i, i0 ≤ i → Comes ord t tx (fun L e L1 => Over tx L (hand ord L) e L1) ((H.r i).at t) := fun i hi => by
-    obtain ⟨rk, hrk⟩ := exists_rank (hac i)
-    exact comes_over hrk (fun a c _ => hord a c) (hs i) (lrun_inv (hist_run i) t) (hist_busy hl ht i hi)
-  obtain ⟨i, h1, h2, h3, h4⟩ := hist_ends keep_over often hl hc h
-  refine ⟨i, h1, h2, h4.imp id fun ⟨h5, h6, h7⟩ => ⟨h5, h6, ?_⟩⟩
-  rw [(hl i h1 h2 h3).2 fun h => by rw [show ((H.r i).at t).pc = .idle from h] at h6; cases h6]; exact h7
+  exact Classical.byContradiction fun h => never (over_or_fought ht hl often (fun i => exists_rank (hac i)) (fun i _ => hs i) hord h)
 
 /-- A transaction that does not change the shape ends only with a successful commit. -/
 theorem plain_commits (hplain : Plain tx) (h : H.Ends t tx i0) : H.Commits t tx i0 := by
@@ -186,6 +180,63 @@ theorem all_end {H : History k v K} {ord : Fin n → List (Fin n)} {i0 : Nat} {S
       exact hi j hj hh
   exact fun t ht => ⟨main _ t (Nat.lt_succ_self _) ht, fun hp => plain_commits hp (main _ t (Nat.lt_succ_self _) ht)⟩
 
+/-! ## Code that looks before it changes anything
+
+So far `tx` was the same at every try: only the values written could depend on what was read.  Here the code may look at
+its `Snapshot` first, and then choose what to insert and release, or not to (`Code.looks`).  It must do the same
+whenever its Snapshots show the same.
+
+This is why it ends: once the others do not write any more to the nodes that `t` looks at, all its Snapshots show the
+same.  So it chooses the same at every try from there on, and theorem 11 applies. -/
+
+section
+variable {H : History k v K} {t : Fin k} {ord : Fin n → List (Fin n)} {i0 : Nat}
+
+/-- **Theorem 74 (theorem 11 for code that chooses).**  If `t` runs `code` from step `i0` on (`H.Runs`), and no
+transaction of it ever ends, there is a node that `t` looks at again and again, and that other threads write to again
+and again. -/
+theorem looks_or_fought {code : Code n α} (hr : H.Runs ord t code i0) (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t)
+    (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : H.Sane t i0) (hord : ∀ a c, c ∈ ord a) (never : ¬ H.Done t i0) :
+    ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a :=
+  Classical.byContradiction fun h => never (looks_ends hr often (fun i => exists_rank (hac i)) hs hord h)
+
+/-- To repeat one transaction (`Loops`) is to run the code that always does this one. -/
+theorem loops_run {tx : Tx n α} (ht : ((H.r i0).th t).pc = .idle ∨ ((H.r i0).th t).pc.tx = some tx) (hl : H.Loops ord t tx i0) : H.Runs ord t (.same tx) i0 :=
+  fun i hi hw => ⟨fun hc => ⟨tx, hl i hi hw hc⟩, fun tx' q he => by
+    obtain ⟨m', h1⟩ := hist_mine hw
+    rw [he] at h1
+    have h2 := (snapshot_from h1).1
+    rcases hist_busy hl ht i hi with h3 | h3 <;> rw [h3] at h2 <;> cases h2; rfl⟩
+
+/-- A transaction that does not change the shape ends only with a successful commit. -/
+theorem plain_commits_at {tx : Tx n α} (hplain : Plain tx) {i} (h : H.EndsAt t tx i) : H.ev i = .commit tx := by
+  obtain ⟨m', hs⟩ := hist_mine h.1
+  exact plain_over hplain (L := (H.r i).at t) (L1 := { (H.r (i + 1)).at t with mem := m' }) (lrun_busy (hist_run i) hplain t) hs h.2
+end
+
+/-- **Theorem 75 (theorem 12 for code that chooses).**  `S` are the threads that run a transaction at step `i0`, and
+`code t` is what `t` runs.  The rule is the same as in theorem 12.  Then each thread in `S` ends its transaction, with a
+commit or an exception.  If that transaction does not change the shape, it is with a commit. -/
+theorem all_codes_end {H : History k v K} {ord : Fin n → List (Fin n)} {i0 : Nat} {S : Fin k → Prop} {code : Fin k → Code n α} {age : Fin k → Nat}
+    (runs : ∀ t, S t → ¬ H.Done t i0 → H.Runs ord t (code t) i0 ∧ ∀ i, ∃ j, i ≤ j ∧ H.who j = t)
+    (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : ∀ t, S t → H.Sane t i0) (hord : ∀ a c, c ∈ ord a)
+    (rule : ∀ t, S t → ¬ H.Done t i0 → (∀ u, S u → age u < age t → H.Done u i0) → H.Yields ord t) :
+    ∀ t, S t → ∃ i tx, i0 ≤ i ∧ H.EndsAt t tx i ∧ (Plain tx → H.ev i = .commit tx) := by
+  have main : ∀ m t, age t < m → S t → H.Done t i0 := by
+    intro m
+    induction m with
+    | zero => exact fun t h _ => absurd h (Nat.not_lt_zero _)
+    | succ m ih =>
+      intro t hm ht
+      refine Classical.byContradiction fun hn => ?_
+      obtain ⟨a, h1, h2⟩ := looks_or_fought (runs t ht hn).1 (runs t ht hn).2 hac (hs t ht) hord hn
+      obtain ⟨i, hi⟩ := rule t ht hn (fun u hu hl => ih u (Nat.lt_of_lt_of_le hl (Nat.le_of_lt_succ hm)) hu) a h1
+      obtain ⟨j, hj, hh⟩ := h2 i
+      exact hi j hj hh
+  intro t ht
+  obtain ⟨i, tx, h1, h2⟩ := main _ t (Nat.lt_succ_self _) ht
+  exact ⟨i, tx, h1, h2, fun hp => plain_commits_at hp h2⟩
+
 end KameLive
 
 /-! Only the standard axioms of Lean are used.  (`sorryAx` would mean a hole in the proof.) -/
@@ -199,3 +250,6 @@ end KameLive
 #print axioms KameLive.ends_or_fought
 #print axioms KameLive.plain_commits
 #print axioms KameLive.all_end
+#print axioms KameLive.looks_or_fought
+#print axioms KameLive.loops_run
+#print axioms KameLive.all_codes_end

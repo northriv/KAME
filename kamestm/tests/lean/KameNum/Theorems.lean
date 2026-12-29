@@ -1,4 +1,4 @@
-import KameNum.Proof
+import KameNum.Again
 import KameLive.Theorems
 /-!
 # The theorems: no cycle, whatever is inserted at the same time
@@ -97,6 +97,20 @@ theorem insert_right (hw : Ordered w) (hk : ∀ a b, b ∈ kids a ↔ w.kid a b 
     exact absurd h2 (Nat.not_lt.mpr (Ordered.below (w := w') h3 hb'))
 end
 
+omit [DecidableEq β] in
+/-- **Theorem 76 (`raiseNumber()` comes to an end).**  Suppose that from some moment on nobody but the transactions
+inside `t` changes the numbers of the nodes in `S`, those that `t` looks at.  Then `t` raises them a finite number of times,
+however often it fails and tries again: from some step `i0` on, they stay as they are. -/
+theorem raises_end {w : World n (Cell β)} {S : Fin n → Prop} {N : Nat → Fin n → Nat} {K : Nat}
+    (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Inside w S N K i) : ∃ i0, ∀ i, i0 ≤ i → ∀ a, S a → N i a = N i0 a := by
+  obtain ⟨B, hB⟩ := inside_bounded h
+  obtain ⟨i0, h1⟩ := common (n := n) (P := fun a i => S a → ∀ j, i ≤ j → N j a = N i a) fun a => by
+    by_cases ha : S a
+    · obtain ⟨i1, h2⟩ := bounded_stops (f := fun i => N i a) (fun i => inside_grows h i a ha) fun i => hB i a ha
+      exact ⟨i1, fun i hi _ j hj => (h2 j (Nat.le_trans hi hj)).trans (h2 i hi).symm⟩
+    · exact ⟨0, fun _ _ ha' => absurd ha' ha⟩
+  exact ⟨i0, fun i hi a ha => h1 a i0 (Nat.le_refl _) ha i hi⟩
+
 end KameNum
 
 /-! Only the standard axioms of Lean are used (`sorryAx` here would mean a hole in the proof). -/
@@ -105,3 +119,4 @@ end KameNum
 #print axioms KameNum.no_cycle
 #print axioms KameNum.single_careful
 #print axioms KameNum.insert_right
+#print axioms KameNum.raises_end

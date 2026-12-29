@@ -343,6 +343,41 @@ def History.Commits (t : Fin k) (tx : Tx n α) (i0 : Nat) : Prop := ∃ i, i0 �
 def History.Ends (t : Fin k) (tx : Tx n α) (i0 : Nat) : Prop :=
   ∃ i, i0 ≤ i ∧ H.who i = t ∧ Over tx ((H.r i).at t) (H.ch i) (H.ev i) ((H.r (i + 1)).at t)
 
+/-! ### Code that looks before it changes anything -/
+
+/-- The lists in the `Snapshot` `q` of the node `x`: is `c` on the list of `d`? -/
+def _root_.KameDag.Packet.lists (q : Packet n α) (x d c : Fin n) : Prop := ∃ path r, q.get path = some r ∧ dest x path = d ∧ r.kid c = true
+
+/-- The code of a transaction (the closure given to `iterate_commit`), which may do something else at every try. -/
+inductive Code (n : Nat) (α : Type) where
+  /-- Does `tx` at every try.  A `SingleTransaction` is one of these. -/
+  | same (tx : Tx n α)
+  /-- A `Transaction` on `x`.  The values that it writes, and which nodes it inserts and releases and in which order, are
+  a function `f` of all that its `Snapshot` shows: the values (`none` for a node that is not in there) and the lists. -/
+  | looks (x : Fin n) (f : (Fin n → Option α) → (Fin n → Fin n → Prop) → (Fin n → α) × List (Op n α))
+
+/-- What it does if its `Snapshot` is `q`. -/
+def Code.does : Code n α → Packet n α → Tx n α
+  | .same tx, _ => tx
+  | .looks x f, q => .tree x (fun _ => (f (q.view x) (q.lists x)).1) (f (q.view x) (q.lists x)).2
+
+/-- From step `i0` on, `t` runs `code` again and again, as `Loops` says for one transaction.  In the model a transaction
+has all that it does from the start, so that this is only said once there is the `Snapshot`: it must be what `code` does
+then.  Before that, the steps are the same for all transactions on this node. -/
+def History.Runs (ord : Fin n → List (Fin n)) (t : Fin k) (code : Code n α) (i0 : Nat) : Prop := ∀ i, i0 ≤ i → H.who i = t →
+  (H.Calm ord t i → ∃ tx, loop ord tx ((H.r i).at t) = some ((H.r (i + 1)).at t, H.ev i) ∧ (((H.r i).th t).pc ≠ .idle → H.ch i = hand ord ((H.r i).at t))) ∧
+  ∀ tx q, H.ev i = .snapshot tx q → tx = code.does q
+
+/-- Once `t` has its `Snapshot`, the transaction does not try, now or later, to insert online its own root or a node
+above it (`Sound`). -/
+def History.Sane (t : Fin k) (i0 : Nat) : Prop := ∀ i j tx, i0 ≤ i → i ≤ j → ((H.r i).th t).pc.tx = some tx → ¬ Trying tx ((H.r i).th t).pc →
+  Sound (replay ⟨v, K⟩ (H.events j)) tx
+
+/-- At step `i`, `t` ends the transaction `tx`: with a commit or an exception. -/
+def History.EndsAt (t : Fin k) (tx : Tx n α) (i : Nat) : Prop := H.who i = t ∧ Over tx ((H.r i).at t) (H.ch i) (H.ev i) ((H.r (i + 1)).at t)
+/-- At step `i0` or later, `t` ends a transaction. -/
+def History.Done (t : Fin k) (i0 : Nat) : Prop := ∃ i tx, i0 ≤ i ∧ H.EndsAt t tx i
+
 /-- **The rule of the negotiation, in the long run.**  To a node that `t` looks at again and again, the others some
 day stop writing.  How often they write before, and in which order, is left open. -/
 def History.Yields (ord : Fin n → List (Fin n)) (t : Fin k) : Prop :=

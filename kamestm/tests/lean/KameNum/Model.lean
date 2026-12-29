@@ -1,6 +1,6 @@
 import KameDag.Theorems
 /-!
-# The numbers that keep cycles out (`Packet::m_number`, KAME from 65c8632df on, as of bd8fbe3ba)
+# The numbers that keep cycles out (`Packet::m_number`, KAME from 65c8632df on, as of 7a8713dd3)
 
 Each packet has a number.  `insert()` lets a child in only if its number is larger than that of the parent, and
 raises it first if needed (`raiseNumber()`).  The number is in the packet, beside the list, so that the contents
@@ -98,5 +98,23 @@ def AllCareful (w₀ : World n (Cell β)) : List (Fin k × Event n (Cell β)) �
 
 /-- Each child has a larger number than its parent. -/
 def Ordered (w : World n (Cell β)) : Prop := ∀ p c, w.kid p c = true → w.num p < w.num c
+
+/-! ## A transaction that fails again and again
+
+`raiseNumber()` raises a node that is not in the tree of the transaction at once, by a transaction inside this one.
+That stays, even if the outer one fails.  Below that node there may be others that are in the tree as well.  Then the
+outer one does fail, by its own doing, and the next try starts from the numbers raised before. -/
+
+/-- At step `i`, a transaction inside `t` raises the node `x` and what is below, at a try of `t` whose `Snapshot` was
+taken at step `j`.  `N i` is the numbers of now at step `i`.  `w` is the lists: those of now, and in addition all pairs
+that `t` inserts.  `S` is the nodes that `t` and the transactions inside it look at. -/
+def Inside (w : World n (Cell β)) (S : Fin n → Prop) (N : Nat → Fin n → Nat) (K i : Nat) : Prop :=
+  ∃ kids parent q x number, raise kids parent (n + 1) number x (N i) = .ok (N (i + 1)) ∧
+    (∀ a c, c ∈ kids a → w.kid a c = true) ∧
+    -- `number` is that of `q`, which has `x` on its list, in the packets of `t`.  It is that of the `Snapshot`, or has been
+    -- raised since from that of a node `b` above `q`, by 1 at each node on the way.  One try does so `K` times at most.
+    (∃ j b, j ≤ i ∧ S b ∧ number ≤ N j b + K ∧ w.below b q) ∧
+    -- Or else `insert()` throws: `leadsBackTo()`
+    w.kid q x = true ∧ ¬ w.below x q
 
 end KameNum

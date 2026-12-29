@@ -113,7 +113,7 @@ exception, so it is assumed that the transaction does not try (`Sound`).
 | `Work` | The changes one by one: a commit, an exception, or a loss with less weight |
 | `Again` | The repetition.  `Comes` means "happens some day" |
 
-## Part 2: the other threads go on (theorems 10 to 12)
+## Part 2: the other threads go on (theorems 10 to 12, 74 and 75)
 
 **Theorem.**  If `t` moves again and again, but never gets its `Snapshot`, or its transaction never ends, there is a
 node that `t` looks at again and again, and that other threads write to again and again.
@@ -144,8 +144,18 @@ The proof, by contradiction:
 | `Follow` | How the real run and that of the thread alone match |
 | `Crowd` | T0 and T1, theorems 10 and 11 |
 | `Plain` | A transaction that does not change the shape has no exceptions |
+| `Look` | Code that looks at its `Snapshot` to choose what it does: theorems 74 and 75 |
 
 **All of them end (theorem 12).**  Given the long-run rule `Yields`, this is theorem 11 and induction from the oldest
 on.  Who goes first for a short time is a matter of optimization, and is neither in the model nor in the hypotheses.
+
+**Code that chooses (theorems 74 and 75).**  Suppose again that there is no such node, and that no transaction of `t`
+ends.  After T1:
+
+1. `t` is `idle` again and again.  Otherwise it stays inside one transaction, and theorem 11 applies to that one.
+2. From an `idle` moment on, let `t` move alone beside the real run, as above, but with whatever transaction it starts in
+   the real run.  Alone, it commits nothing, so by theorem 2 each of its Snapshots shows the world of that moment.  Those
+   of the real run show the same: they differ only in how wrappers and serials are numbered.
+3. So the code does the same at every try.  This is one transaction repeated, and theorem 11 applies.
 
 That the negotiation of the C++ keeps to `Yields` was not proved, but tried (section 3 of `README.md`).

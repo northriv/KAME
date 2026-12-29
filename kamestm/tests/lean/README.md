@@ -23,7 +23,7 @@ instead (theorem 12).
 which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
 Versions up to 88d6ce369 differ from the model in one place, which is described at the end of section 1.
-`KameNum` describes KAME from bd8fbe3ba on.
+`KameNum` describes KAME from 7a8713dd3 on.
 
 Lean checks the proofs.  What it cannot check is
 
@@ -35,9 +35,9 @@ That is for a person to do, and this file is meant to help.
 | | Beside the C++ | Then | The rest is the proof |
 |---|---|---|---|
 | Safety | `KameDag/Model.lean` (870 lines) | `KameDag/Spec.lean` (70 lines), the statements in `KameDag/Theorems.lean`, and in `KameDag/Paper.lean` for the invariants of the paper | 5,000 lines |
-| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (165 lines), and the statements in `KameLive/Theorems.lean` | 10,500 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
+| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (200 lines), and the statements in `KameLive/Theorems.lean` | 10,500 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
 | Own copies | `Act` in `KameOwn/Model.lean` (85 lines) | the statements in `KameOwn/Theorems.lean`, and the last one in `KameDag/Own.lean` | 1,700 lines |
-| No cycle | `payload`, `raise` and `Edit` in `KameNum/Model.lean` (100 lines) | the statements in `KameNum/Theorems.lean` | 300 lines |
+| No cycle | `payload`, `raise`, `Edit` and `Inside` in `KameNum/Model.lean` (120 lines) | the statements in `KameNum/Theorems.lean` | 450 lines |
 
 There is no need to read the proofs.
 
@@ -171,6 +171,17 @@ Theorems 10 to 12 are about other threads that go on for ever.
 13. `again_ends`: any transaction that a thread alone repeats ends after a finite number of steps, with a commit
     or an exception, whatever `release()`s and online insertions it has.  It does not lose for ever.
 
+Theorems 74 and 75 are 11 and 12 for code that looks at its `Snapshot` first, and then chooses what to write, to insert
+and to release (`Code.looks`).  In 11 to 13 only the values written may depend on what is read.
+
+74. `looks_or_fought`: if no transaction that `t` runs with this code ever ends, there is a node that `t` looks at again
+    and again, and that other threads write to again and again.
+75. `all_codes_end`: in the long run, all of them end, with a commit or an exception, and with a commit if the
+    transaction does not change the shape.  The rule taken for granted is that of 12.
+
+The code has to do the same whenever its Snapshots show the same.  Once the others do not write any more to the nodes
+that `t` looks at, all its Snapshots do show the same, so that it makes the same choice from there on.
+
 An exception means that the transaction cannot go on with the rest of its changes, given what this attempt has read: a
 path that leads nowhere, inserting a node twice into one parent, releasing a node that it has inserted online and
 changed, and so on.  In the last case the C++ throws after a commit in the middle has succeeded; if that commit is lost,
@@ -202,8 +213,9 @@ the C++ gets to these two.
 Hypotheses: the shape has no cycle (theorem 71); the C++ lists every child; and a CAS does not fail if the wrapper is the
 expected one.  In 11 to 13, the transaction does not try to insert online its own root or a node above it
 (`Sound`); the C++ throws an exception for that, which the model does not have.  It also makes the same insertions,
-releases and writes at every try (section 3, "Left out").  In 10 to 12, `t` moves again
-and again, and the order of the children stays the same.  6 and 7 also need that the next serial is not in use
+releases and writes at every try.  In 74 and 75, neither of these is needed as it stands: what a try does is a function
+of the values and lists that its `Snapshot` shows, and `Sound` is only needed once there is the `Snapshot`.  In 10 to 12,
+74 and 75, `t` moves again and again, and the order of the children stays the same.  6 and 7 also need that the next serial is not in use
 yet; for the others this is proved.
 
 ### A transaction writes only to its own copies (`KameOwn`)
@@ -247,14 +259,19 @@ of the payload, and to raise it is to write to the node.  Theorem 1 therefore ho
 69. `number_grows`: the number of a node never decreases.
 70. `child_larger`: at any time, the number in the current packet of a child is larger than that in the current packet
     of its parent.
-71. `no_cycle`: so there is no cycle at any time.  This is the hypothesis "the shape has no cycle" of theorems 6 to 13.
+71. `no_cycle`: so there is no cycle at any time.  This is the hypothesis "the shape has no cycle" of theorems 6 to 13, 74 and 75.
 72. `single_careful`: a value written by a `SingleTransaction` leaves the numbers as they are now.
 73. `insert_right`: if nothing is changed by others meanwhile, `insert()` throws if and only if there would be a cycle.
     If the number of the child is the larger one already, the parent is not below it, and there is no need to look.
     `raiseNumber()` ends, and leaves the numbers in order.
+76. `raises_end`: a transaction raises the numbers of the nodes that it looks at a finite number of times, however often
+    it fails and tries again, if nobody else changes them any more.
 
 Hypotheses of 69 to 71: at the start, the numbers are in order, as they are while no node has a child; and each commit
-writes what the C++ does with the numbers (`AllCareful`).  These are the places to compare:
+writes what the C++ does with the numbers (`AllCareful`).  The second one is not derived from the steps of `KameDag`,
+which knows nothing of numbers: there, a new node can be given an older child without raising it, and this commits in
+three steps.  `AllCareful` leaves such runs out.  That the C++ makes none of them is for the reader to check.  These are
+the places to compare:
 
 | C++ | Model |
 |---|---|
@@ -267,8 +284,20 @@ writes what the C++ does with the numbers (`AllCareful`).  These are the places 
 A number that `insert()` has read outside its tree may be an old one by the time of the commit.  This does no harm, as
 it can only have grown (69).  It is `Seen` in the model.
 
-**Not proved:** that two transactions which raise the numbers of each other in turn come to an end.  The negotiation is
-there for that; `transaction_insert_cycle_test` tests it.
+Theorem 76 is there because `insert()` can make its own transaction fail.  A node that is not in the tree of the
+transaction is raised at once, by a transaction inside this one, and what is below that node may be in the tree as well.
+The next try then starts from the higher numbers.  This would go on for ever if the node raised led back to the one
+whose number it was raised from: by the lists of now, which others still see, and what this try has inserted, even if it
+has released a link between.  `insert()` throws an exception in that case (`leadsBackTo()`), and this is a hypothesis of 76
+(`Inside`).  Before 7a8713dd3 it did not: that is AB in section 4, found while this was proved.
+
+**Checked by reading only:** how 75 and 76 fit together.  In the model, a transaction inside `t` is one of another
+thread.  In the C++ it takes over the start time of `t` once that has tagged a node, as it does when it has to try again
+(priority `NORMAL` or `HIGHEST`), so that the others stop writing to the nodes it looks at as well.
+From then on the lists do not change any more, nor what the Snapshots of `t` show but for the numbers, and by 76 those
+soon stay as they are.  After that no transaction inside `t` is started for this purpose, as `raiseNumber()` starts one only
+if the number is too small.  This is what the rule of 75 needs.  Two transactions that raise the numbers of each
+other in turn come to an end in the same way, the older one first; `transaction_insert_cycle_test` tests it.
 
 **Not said by any of the four:** how long anything takes, or that the C++ program is correct.
 
@@ -315,16 +344,17 @@ Left out:
   does not make them.  For the models, a transaction with this exception is one that ends without a commit.  So is
   each transaction that raises a number and fails, or is run inside another one,
 - transactions inside the code of others: in the model a thread runs one at a time.  `transaction_nested_test` tests them,
-- progress of a transaction that looks at what it reads to choose what to insert or release.  In the model the list of
-  insertions, releases and writes (`Tx.tree`) is fixed when the transaction starts; only the values written may depend
-  on what is read.  The theorems on safety cover such a transaction: after an attempt that lost, any other transaction
-  may start, so each attempt can be taken for one that does what it chose.  This step is not proved in Lean.  Theorems
-  11 to 13 are about repeating one and the same transaction.  They apply if every try makes the same choice.
+- progress of a transaction that chooses what to do by anything but the values and lists that its `Snapshot` shows, such
+  as the time, a random number, or what it reads from a node that it has just inserted online.  In the model the list of
+  insertions, releases and writes (`Tx.tree`) is fixed when the transaction starts.  After an attempt that lost, any other
+  transaction may start, so each attempt can be taken for one that does what it chose; before the `Snapshot` its steps are
+  the same whatever it is.  The theorems on safety cover all such transactions in this way, whatever they choose by.
+  Theorems 74 and 75 say it in Lean (`History.Runs`), for those that choose by the `Snapshot`.
 
 ## 4. Defects found on the way
 
 All of them are fixed.  `transaction_insert_release_test` reproduces each up to S and X on the version
-before its fix, and `transaction_insert_cycle_test` Z and AA.
+before its fix, and `transaction_insert_cycle_test` Z, AA and AB.
 
 | | When | What happened | Fixed in |
 |---|---|---|---|
@@ -379,6 +409,7 @@ a commit that is not a `Part` (`old_commit`).  One thread is enough for X and Z:
 | X | A transaction from `R` inserts `A` into `M`, and then `V` into `A`, where `M` is a child of both `R` and `V`, and `V` has the packet of `M` | `insert()` throws only in the next attempt, as this one cannot commit.  A third `insert()` in the same attempt can overflow the stack | 3309af66b |
 | Z | A transaction inserts `C` into `B`, releases `B` from `A`, and inserts `B` into `C` | No exception.  If it commits, there is a cycle, and a `Snapshot` of it overflows the stack | 65c8632df |
 | AA | A `SingleTransaction` writes to a node, and before its commit `insert()` raises the number of that node | The commit puts the old number back.  From there on, insertions that make a cycle can pass.  In 65c8632df only | bd8fbe3ba |
+| AB | `insert()` finds a node with too small a number, and a node below it is in the tree of the transaction as well.  Either it goes on to nodes whose numbers are large enough, or the node leads back, by a link that this attempt has released, to the one whose number it is raised from | The transaction makes itself fail at every try, and never ends.  One thread is enough.  From 65c8632df on | 7a8713dd3 |
 
 Up to 31a76da26, two transactions that inserted two nodes into each other at the same time could both be committed.
 This was known, and written down as a limit.  The numbers were brought in against it (65c8632df).
@@ -400,8 +431,9 @@ Some limitations are no defects, but good to know:
 - A node that a transaction has released cannot be accessed in it even if inserted again online, until the
   commit.
 - A node that a transaction has inserted online and changed can be released only after the commit
-  (`std::invalid_argument`).  So can a child whose packet has come in with a node above it that was inserted online,
-  changed or not (the exact condition is at the end of section 1).
+  (`std::invalid_argument`).  That `insert()` has raised its number counts as a change.  So can a child whose packet
+  has come in with a node above it that was inserted online, changed or not (the exact condition is at the end of
+  section 1).
 - `Snapshot(node, shot)`, the part of a larger snapshot, may lack a child that has another parent outside that part
   ([Limits](../../README.md#limits)).  The theorems are about snapshots taken from a node itself.
 
@@ -451,7 +483,8 @@ Theorem 2 rests on the proof alone.
   (`ser_written`).  Before and after that, it gives the same results for another 18,000 sequences.
 - The other threads were stopped anywhere, and one went on alone, about 470,000 times.  It always ended, after
   at most 4 attempts.  For 41 larger ones there is no result, as the model takes too long to compute.
-- 22 variants, each with one definition or rule changed: the proof fails for all of them.
+- 22 variants, each with one definition or rule changed: the proof fails for all of them.  So it does for four in which
+  a hypothesis of 74 is left out or weakened.
 
 **Own copies.**  Random steps of `Act`, about 530,000 runs, violate none of 14 to 17.  With one rule changed,
 such as writing without looking at the serial or using a serial twice, 12 of 13 variants do.  The one that does
@@ -460,7 +493,11 @@ not only keeps a packet that is not used any more.
 **Numbers.**  In 35,907 random graphs with 2 to 10 nodes, one `insert()` of the C++ and `raise` gave the same: the same
 numbers for all nodes, or the exception, or no need to look.  In 14,635 of them it was the exception.  In ten variants
 of the model, each with one rule changed, such as raising a child to the number of its parent and not to one more, or
-writing the number of the snapshot (AA), the proof fails.
+writing the number of the snapshot (AA), the proof fails.  So it does in four where a hypothesis of 76 is left out.  With
+7a8713dd3, another 32,319 graphs gave the same in the model and in the C++.
+
+One thread ran 2.4 million random transactions of 2 to 4 insertions and releases on 6 nodes with 7a8713dd3.  All ended within
+60 tries.  In the version before, 314 of 1.6 million did not (AB).
 
 **A second checker.**  `nanoda`, a checker for Lean proofs written separately from Lean, accepts the proofs with
 the same three axioms.  It was not run again after 2026-12-28: `KameNum`, and the change of `commit` in `KameDag` that

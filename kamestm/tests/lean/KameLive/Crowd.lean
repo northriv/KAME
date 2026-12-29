@@ -233,10 +233,10 @@ theorem hist_follow {S : Fin n → Prop} {T : Nat} {tx : Tx n α} {E : Live n α
     obtain ⟨j', h8, h9, h10⟩ := ih (j + 1) (by omega) (ho.loop h3) h7
     exact ⟨j', by omega, h9, h10⟩
 
-/-- If no node is looked at by `t` again and again and written to by others again and again, `E` happens. -/
-theorem hist_ends {tx : Tx n α} {E : Live n α → Event n α → Live n α → Prop} (hE : Keep ord E) {i0 : Nat} (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t) (hl : H.Loops ord t tx i0)
-    (hc : ∀ i, i0 ≤ i → Comes ord t tx E ((H.r i).at t))
-    (hno : ¬ ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a) : ∃ i, i0 ≤ i ∧ H.who i = t ∧ H.Calm ord t i ∧ E ((H.r i).at t) (H.ev i) ((H.r (i + 1)).at t) := by
+/-- If no node is looked at by `t` again and again and written to by others again and again, then from some `T` on, the
+others do not write to the nodes that `t` looks at (`S`), and `t` has looked at each of them once more. -/
+theorem hist_calm (i0 : Nat) (hno : ¬ ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a) :
+    ∃ (S : Fin n → Prop) (T : Nat), i0 ≤ T ∧ (∀ i, T ≤ i → ∀ a, H.Sees ord t i a → S a) ∧ (∀ i, T ≤ i → ∀ a, S a → ¬ H.Hits t i a) ∧ ∀ i, T ≤ i → H.Calm ord t i := by
   -- from `T0` on, the others do not write to the nodes that `t` looks at
   have h1 : ∀ a, ∃ i, ∀ j, i ≤ j → (∀ j', j ≤ j' → ¬ H.Hits t j' a) ∨ ∀ j', j ≤ j' → ¬ H.Sees ord t j' a := fun a => by
     refine Classical.byContradiction fun h => hno ⟨a, fun i => ?_, fun i => ?_⟩
@@ -253,17 +253,19 @@ theorem hist_ends {tx : Tx n α} {E : Live n α → Event n α → Live n α →
     by_cases ha : S a
     · obtain ⟨j0, h3, h4⟩ := ha; exact ⟨j0 + 1, fun j hj _ => ⟨j0, h3, by omega, h4⟩⟩
     · exact ⟨0, fun _ _ h => absurd h ha⟩
-  let T := max (max T0 T1) i0
-  have t0 : T0 ≤ T := by omega
-  have t1 : T1 ≤ T := by omega
-  have t2 : i0 ≤ T := by omega
-  have calm : ∀ i, T ≤ i → H.Calm ord t i := fun i hi a ha j hj hh => by
-    have hS : S a := ⟨i, by omega, ha⟩
-    have hj0 : j < T0 := Nat.lt_of_not_le fun h => h2 a hS j h hh
-    obtain ⟨j', h4, h5, h6⟩ := h3 a i (by omega) hS
-    exact ⟨j', by omega, h5, h6⟩
-  obtain ⟨j, h4, h5, h6⟩ := hist_follow (S := S) (T := T) hE often (fun i hi hw => (hl i (by omega) hw (calm i hi)).1) (fun i hi a ha => ⟨i, by omega, ha⟩)
-    (fun i hi a ha => h2 a ha i (by omega)) (hc T t2) T (Nat.le_refl _) (lrun_old (hist_run T) t) .refl
+  refine ⟨S, max (max T0 T1) i0, by omega, fun i hi a ha => ⟨i, by omega, ha⟩, fun i hi a ha => h2 a ha i (by omega), fun i hi a ha j hj hh => ?_⟩
+  have hS : S a := ⟨i, by omega, ha⟩
+  have hj0 : j < T0 := Nat.lt_of_not_le fun h => h2 a hS j h hh
+  obtain ⟨j', h4, h5, h6⟩ := h3 a i (by omega) hS
+  exact ⟨j', by omega, h5, h6⟩
+
+/-- If no node is looked at by `t` again and again and written to by others again and again, `E` happens. -/
+theorem hist_ends {tx : Tx n α} {E : Live n α → Event n α → Live n α → Prop} (hE : Keep ord E) {i0 : Nat} (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t) (hl : H.Loops ord t tx i0)
+    (hc : ∀ i, i0 ≤ i → Comes ord t tx E ((H.r i).at t))
+    (hno : ¬ ∃ a, (∀ i, ∃ j, i ≤ j ∧ H.Sees ord t j a) ∧ ∀ i, ∃ j, i ≤ j ∧ H.Hits t j a) : ∃ i, i0 ≤ i ∧ H.who i = t ∧ H.Calm ord t i ∧ E ((H.r i).at t) (H.ev i) ((H.r (i + 1)).at t) := by
+  obtain ⟨S, T, t2, h1, h2, calm⟩ := hist_calm i0 hno
+  obtain ⟨j, h4, h5, h6⟩ := hist_follow (S := S) (T := T) hE often (fun i hi hw => (hl i (by omega) hw (calm i hi)).1) h1 h2
+    (hc T t2) T (Nat.le_refl _) (lrun_old (hist_run T) t) .refl
   exact ⟨j, by omega, h5, calm j h4, h6⟩
 
 /-- When another thread moves, `t` stays where it is. -/
