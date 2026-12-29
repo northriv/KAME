@@ -92,7 +92,8 @@ which is an `insert()` of `c`. -/
 def Raises (t : Fin k) (G : Fin k → Prop) (x : Fin n) (cs : List (Call n β)) (b i : Nat) (tx' : Tx n (Cell β)) : Prop :=
   ∃ o path c online S live, cs[o]? = some (.insert path c online S live) ∧
   -- `T`: the nodes that have been in the packets of `t` in this try.  `V₀`: what these showed when `t` got them.  The
-  -- calls before were for them only, and none was a `raise`, which only `insert()` uses.
+  -- calls before were for them only, and none was a `raise`, which only `insert()` uses.  Nor was any a `tried`: a try that
+  -- goes on after an exception of `insert()` is not covered.
   ∃ (T : Fin n → Prop) (V₀ : World n (Cell β)),
     (∀ a, T a → ∃ s, Got H t b i t a s ∧ s.1.num = V₀.num a ∧ s.2 = V₀.kid a) ∧
     (∀ e ∈ cs.take o, match e with | .insert _ _ _ S _ => ∀ a, S a = true → T a | .raise .. | .tried .. => False | _ => True) ∧

@@ -346,10 +346,15 @@ Not covered:
 - transactions, or a `Snapshot` of more than one node, that the program itself runs inside its closure.  Those can be anything.
 - a try that inserts a node online, releases a child of that, inserts the same child there again online, and then inserts
   something below that child.  `Reads` does not say what the packet of the child shows in this case.
-- code that catches the exception of `insert()`, and then inserts something else instead.  If the parent is below the node
-  only by a link that this try has released, `insert()` throws if the number of the node has to be raised, and does not
-  otherwise.  Such code can go on for ever.  An example on 8 nodes, on one thread: each try raises the numbers that make the
-  next one take the other way.  It did not end in 100,000 tries, and does in one if it takes the same way each time.
+- code that catches an exception of `insert()` and goes on with the same try.  Safety includes it (78 and 79), 80 and 81 do not:
+  - `Raises` has no place for a transaction inside that commits in the course of an `insert()` that then throws, nor for one that
+    commits after a `tried`, that is, for a later `insert()` of the same try.  Both happen.
+  - It need not be `Blind`.  If the parent is below the node only by a link that this try has released, `insert()` throws if the
+    number of the node has to be raised, and does not otherwise.
+  - If such code then inserts something else instead, it can go on for ever.  An example on 8 nodes, on one thread: each try
+    raises the numbers that make the next one take the other way.  It did not end in 100,000 tries, and does in one if it
+    takes the same way each time.
+  - If it goes on in the same way in either case, no example is known that does not end, and there is no proof either.
 
 **Checked by reading only:** that the rule holds for the transactions inside as well.  In the C++, one takes over the start
 time of `t` once that has tagged a node, as it does when it has to try again (priority `NORMAL` or `HIGHEST`), so that the
@@ -575,6 +580,9 @@ With ed8d93f2e all of them ended, and the results were the same otherwise.
 
 Another 1.2 million went on after an exception of `insert()`, half of the time with another insertion instead.  With ed8d93f2e,
 8 of those committed left a child with a smaller number than its parent (AE), and with 7c1caa38e none.  All ended.
+
+Of 9.6 million that always went on in the same way after an exception, with 7c1caa38e, on one thread and 6 nodes, 2.1 million
+were committed after one.  All ended, and all left the numbers in order.
 
 For 80, the hypotheses were held beside the C++ by checks put into `raiseNumber()`: which node is raised from which and by how
 much, that a transaction inside changes something if and only if the number was too small, and that everything below its root

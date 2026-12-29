@@ -450,9 +450,15 @@ For progress also:
    progress is not proved, as the tries could differ for ever.  `insert()` itself looks
    at more, the numbers that keep cycles out, and may raise some of them in a
    transaction of its own.  That is part of the theorem.  **Not part of it is code that
-   catches the exception of `insert()` and then inserts something else instead**: where
-   only a link that the same try has released leads back, it depends on those numbers
-   whether `insert()` throws.  Such code can fail for ever, even on one thread.
+   catches an exception of `insert()` and goes on with the same try.**  That `insert()`
+   may have raised some of the numbers before it threw, and where only a link that the
+   same try has released leads back, it depends on them whether it throws at all.
+   - If the code then inserts something else instead, it can fail for ever, even on one
+     thread.
+   - If it goes on in the same way in either case, all random transactions have ended,
+     but this is not proved.
+
+   Safety holds in both cases.
 
 There is no bound on the time or the number of retries.
 
@@ -527,8 +533,8 @@ does what the C++ does was checked by reading, and with random transactions.
   transaction, the old link still counts (`std::invalid_argument`).
 * The exception may be caught inside the closure.  The transaction then goes on
   without that insertion, and can be committed (from 7c1caa38e on; before, the numbers
-  could be out of order after that, and a cycle could pass).  If the closure then
-  inserts something else, see condition 8 [above](#what-is-guaranteed-from-92-beta-on).
+  could be out of order after that, and a cycle could pass).  That such a transaction
+  ends is not proved: see condition 8 [above](#what-is-guaranteed-from-92-beta-on).
 
 **A projected `Snapshot` can list a shared child whose value is on another branch.**
 With `Snapshot part(parent, whole)`, `part.isUpperOf(child)` can be true even when
