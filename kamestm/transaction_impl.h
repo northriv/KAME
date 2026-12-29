@@ -1444,10 +1444,10 @@ private:
 // all others at once, by a transaction of their own.  That stays even if the outer
 // one fails, and the next attempt starts from there.  This is why such a node must
 // not lead back to the parent, or to the node whose number it is raised from, in
-// the live tree with all that this attempt has inserted (leadsBackTo()), even if
-// the transaction has released a link between: each attempt would raise the number
-// that the next one starts from.  Otherwise it comes to an end: theorem 76 in
-// tests/lean.
+// the live tree with all that this attempt has inserted, the pair at hand included
+// (leadsBackTo()), even if the transaction has released a link between: each
+// attempt would raise the number that the next one starts from.  Otherwise it
+// comes to an end: theorem 76 in tests/lean.
 //
 // The lists are those the transaction sees.  Its own packets differ from the
 // live ones only where it has changed a list, and every packet from its root to
@@ -1601,15 +1601,16 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
         auto *here = reverseLookup(tr.m_packet, true, tr.m_serial, true, nullptr);
         const uint64_t number = here ? ( *here)->m_number : ~uint64_t(0) >> 1;
         local_shared_ptr<Packet> live;
-        if(var->packetSeenBy(tr, live).m_number <= number) {
+        const bool to_raise = var->packetSeenBy(tr, live).m_number <= number;
+        if(to_raise) {
             std::unordered_set<const Node *> seen;
             if(var->leadsTo( *this, number, tr, seen))
                 throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
-            if(here)
-                var->raiseNumber(tr, *this, *this, number);
         }
+        tr.m_inserted.push_back({m_link, var}); //leadsBackTo() in raiseNumber() goes through this one as well.
+        if(to_raise && here)
+            var->raiseNumber(tr, *this, *this, number);
     }
-    tr.m_inserted.push_back({m_link, var});
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
     //Two slots for the same linkage could never be bundled: a Snapshot would not end.
     if(packet->size() && (std::find(packet->subnodes()->begin(), packet->subnodes()->end(), var) != packet->subnodes()->end()))

@@ -678,8 +678,9 @@ static void alone() {
     const char *back[][3] = {
         {"012345", "+0>3 +0>4 +0>2 +1>2 +2>3", "-2>3 +3>4 +4>1"}, //1 > 2 > 3, and then 3 > 4 > 1.
         {"013245", "+0>4 +0>1 +0>2 +4>3", "+3>2 -3>2 -4>3 +2>3"}, //3 > 2 only for a moment.
+        {"01234", "+0>1 +0>2 +0>3 +4>1", "+3>4 +1>2 -1>2 +2>3"}, //the way from 4 back to 3 ends with 2 > 3, inserted last.
     };
-    for(int i = 0; i < 2; ++i) {
+    for(int i = 0; i < 3; ++i) {
         n = attempts(i + 1, back[i][0], back[i][1], back[i][2]);
         if(n != -1) {
             fprintf(stderr, "FAIL alone (variant %x): %d attempts, no exception\n", i + 1, n);
