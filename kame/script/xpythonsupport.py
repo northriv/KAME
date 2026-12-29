@@ -19,10 +19,13 @@ if os.name == 'nt':
 	#Qt's llvm-mingw ships one (3.13, for lldb), and tornado's speedups.pyd, a
 	#stable-ABI module, bound to it instead of ours: "SystemError: initialization
 	#of speedups did not return an extension module", and no Jupyter.
+	#Ours is told by the DLL with the version in its name, not by where that was
+	#loaded from: a release has a copy beside kame.exe, and MSYS2's bin, with all
+	#that numpy and pyzmq need, is another directory then.
 	import _winapi
-	_pydlldir = os.path.dirname(_winapi.GetModuleFileName(sys.dllhandle))
+	_pydll = os.path.basename(_winapi.GetModuleFileName(sys.dllhandle))
 	for p in reversed(os.environ['PATH'].split(os.pathsep)):
-		if os.path.isdir(p) and (os.path.samefile(p, _pydlldir) or not any(
+		if os.path.isdir(p) and (os.path.exists(os.path.join(p, _pydll)) or not any(
 				os.path.exists(os.path.join(p, f)) for f in ('libpython3.dll', 'python3.dll'))):
 			os.add_dll_directory(p)
 else:

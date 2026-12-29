@@ -101,14 +101,20 @@ win32 {
         # The MSYS2 environment that supplies GSL, FFTW, Eigen, zlib, libusb,
         # Ruby and Python.  MSYS2 deprecated MINGW64 in 2026-03 and has been
         # dropping its packages since (gsl, fftw, eigen3, pybind11, libusb and
-        # numpy are gone), so a new machine can only be set up with UCRT64.  An
-        # existing, complete MINGW64 is still preferred, so that machines set up
-        # earlier keep building as they did.  Override: qmake MSYS2_PREFIX=...
-        # tools/kame-msyspython.bat makes the same choice at run time.
-        isEmpty(MSYS2_PREFIX) {
-            exists(c:/msys64/mingw64/include/gsl/gsl_math.h): MSYS2_PREFIX = c:/msys64/mingw64
-            else: MSYS2_PREFIX = c:/msys64/ucrt64
+        # numpy are gone), so a new machine can only be set up with UCRT64.  The
+        # first one that has everything is taken; a MINGW64 set up earlier still
+        # is if UCRT64 is not.  One header used to decide, and an old MINGW64
+        # without Python won over a complete UCRT64.  Override:
+        # qmake MSYS2_PREFIX=...  At run time tools/kame-msysenv.bat goes by what
+        # kame.exe was linked against.
+        MSYS2_NEEDED = include/gsl/gsl_math.h include/fftw3.h include/eigen3/Eigen/Core \
+            include/libusb-1.0/libusb.h include/pybind11/pybind11.h bin/python.exe
+        isEmpty(MSYS2_PREFIX): for(MSYS2_ENV, $$list(c:/msys64/ucrt64 c:/msys64/mingw64)) {
+            MSYS2_MISSING =
+            for(f, MSYS2_NEEDED): !exists($${MSYS2_ENV}/$${f}): MSYS2_MISSING += $$f
+            isEmpty(MSYS2_MISSING): isEmpty(MSYS2_PREFIX): MSYS2_PREFIX = $$MSYS2_ENV
         }
+        isEmpty(MSYS2_PREFIX): MSYS2_PREFIX = c:/msys64/ucrt64
         INCLUDEPATH += $${MSYS2_PREFIX}/include
         INCLUDEPATH += $${MSYS2_PREFIX}/include/eigen3
         LIBS += -L$${MSYS2_PREFIX}/lib

@@ -57,14 +57,20 @@ directory are disposable.
 
 **Qt discovery lives in `tools/kame-qtenv.bat`**, which `kame.bat` and
 `kame-msyspython.bat` both `call`. The `kame-` prefix is load-bearing:
-`mkzip.bat` packages a release with `copy kame*.bat`, so a plainer name would be
+`mkzip.bat` packages a release with `copy ..\..\tools\kame*.bat`, so a plainer name would be
 absent from the zip and every launcher in it would die on its first line. Run it
 as `kame-qtenv.bat print` to see what it would choose without launching KAME.
 `kame.bat` calls it with `mingw`, which additionally puts Qt's sibling
 `mingw_64` kit on PATH for `libgcc_s_seh` / `api-ms-win-core-path`; that kit
 holds a second, GCC-built `Qt6Core.dll`, so it is opt-in and always ordered
 behind `QTDIR\bin`. The MSYS2 launcher omits it and takes those DLLs from
-`C:\msys64\mingw64` instead.
+MSYS2 instead: `C:\msys64\ucrt64`, or a `mingw64` set up before MSYS2 dropped
+its packages. `kame.pri` takes the first of the two that has every dependency;
+at run time `tools/kame-msysenv.bat` goes by what `kame.exe` was linked against
+(`libpython3.x.dll`, and the CRT by the name of Ruby's DLL), never by what is
+installed. The MSYS2 launcher keeps `QTDIR\bin` **before** MSYS2's `bin`: MSYS2
+has a GCC-built Qt 6 with the same DLL names, and `kame.exe` dies with
+0xC0000139 on it.
 It replaced an inline search that had three faults worth not reintroducing:
 `dir /S/B` from a drive root (a full disk walk per uncached launch — Qt lives at
 `<root>\<version>\<kit>\bin`, so two levels of globbing suffice); `set /p`
@@ -76,6 +82,18 @@ Version text is never matched with `findstr` any more — worth remembering why:
 `findstr` has no alternation and its `*` repeats only the preceding element, so
 `6.[5-9]` silently missed two-digit minors, which is how `kame-msyspython.bat`
 stopped finding Qt 6.10 while `kame.bat` (plain `6.*`) still did.
+
+**The bundled Python comes from `tools/deploy_runtime.py`**, run by MSYS2's own
+Python from `mkzip.bat` (or by hand on a build tree): `resources\python3.x` and
+the closure of MSYS2 DLLs imported by `kame.exe`, the modules and the library's
+`.pyd` files. It reads the version off `kame.exe`'s import table and refuses
+another one, and `kame.bat` goes by the `libpython3.x.dll` beside it. Never
+write a version into either: the library used to be copied by hand and `kame.bat`
+said `python3.12`, which a `kame.exe` linked against UCRT64's 3.14 cannot use.
+It also refuses a `kame.exe` that takes `fclose` from Ruby's DLL, i.e. one not
+relinked since `-lucrt` went before Ruby in `kame.pro`. A release thus has a copy
+of `libpython3.x.dll` beside `kame.exe`, so `xpythonsupport.py` must not tell its
+own Python's directories by where that DLL was loaded from.
 
 Two lines in `kame.bat` had also never executed: `unset PYTHONHOME` (`unset` is
 a Unix builtin, so an inherited `PYTHONHOME` survived into the bundled
@@ -308,10 +326,11 @@ Nodes communicate via `Talker<T>` / `Listener<T>` (in `kame/xnode.h` area). List
     interpreter it resolved, so the launchers converge on it too. On Windows it must be a real Windows CPython ≥ 3.10:
     `py`/`python`/`python3` are usually the Microsoft Store App-Execution-Alias
     stub, and MSYS2's python cannot host `mcp` at all (no `pip` module, and
-    PyPI's `win_amd64` wheels do not match its `mingw_x86_64_msvcrt_gnu` ABI —
+    PyPI's `win_amd64` wheels do not match its `mingw_x86_64_ucrt_gnu` or
+    `mingw_x86_64_msvcrt_gnu` ABI —
     its `-m venv` also produces `bin/`, not `Scripts/`).
   - **Its environment must be sanitised.** `kame-msyspython.bat` exports
-    `PYTHONHOME=C:\msys64\mingw64` and MSYS2's `PYTHONPATH`; inherited by a real
+    `PYTHONHOME=C:\msys64\ucrt64` and MSYS2's `PYTHONPATH`; inherited by a real
     CPython those load mingw-built C extensions it cannot open
     (`ModuleNotFoundError: No module named '_socket'`, or a uv venv trampoline
     dying with `No Python at ...`, exit 103). The probe **and** the launch strip
