@@ -19,6 +19,7 @@ shows in a build directory on the machine that built it:
   - a kame.exe that only the newest Qt can run;
   - a bundled Python that does not fit kame.exe, or without its DLLs;
   - a module or a DLL missing: KAME starts without a word about it;
+  - NI-488.2 and NI-DAQmx left out, as the PC that built 9.2 had neither;
   - fclose() taken from Ruby's C library;
   - a second start that failed, on what the first had put into qtdir.txt;
   - MSYS2's Qt 6 loaded instead of Qt's own.
@@ -37,6 +38,13 @@ MODULE_DIRS = ('coremodules', 'coremodules2', 'modules')
 SYSTEM_PATH = r'C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0'
 LOCK = os.path.join(os.path.expanduser('~'), '.kame.lock')
 START_SEC, RUN_SEC, CLOSE_SEC = 30, 90, 20
+#What a module has or has not by what was installed where it was built.  It is
+#built and loaded without, too, and nothing tells.
+BUILT_IN = (('NI-488.2', 'charinterface', 'NI4882.DLL'.encode('utf-16le')),
+            ("KAME's own NI USB-GPIB driver", 'charinterface', b'NiGpibDriver'),
+            ('NI-DAQmx', 'nidaq', b'nicaiu.dll'))
+#DLLs of drivers which not every PC has: a module that needs one is not loaded there.
+OPTIONAL_DLLS = {'nicaiu.dll'}
 
 failed, skipped = [], []
 
@@ -181,12 +189,16 @@ def check_binaries(rel, kits, min_qt):
     lib = os.path.join(rel, 'resources', linked[0][3:-4], 'os.py') if linked else ''
     result(linked and os.path.isfile(os.path.join(rel, linked[0])) and os.path.isfile(lib),
            'the bundled Python fits kame.exe', linked[0] if linked else 'kame.exe has no Python')
+    for name, module, mark in BUILT_IN:
+        found = [f for f in files if os.path.basename(f).lower() in (module + '.dll', 'lib%s.dll' % module)]
+        with open(found[0] if found else os.devnull, 'rb') as f:
+            result(mark in f.read(), name + ' is built in', module)
     #Not from the PATH of this machine: from the release, Qt or Windows.
     beside = {n.lower() for n in os.listdir(rel)} | {os.path.basename(f).lower() for f in files}
     beside |= {n.lower() for n in os.listdir(os.path.join(kits[0], 'bin'))} | {n.lower() for n in os.listdir(r'C:\Windows\System32')}
     every = [os.path.join(top, n) for top, _, names in os.walk(rel) for n in names if n.lower().endswith(('.exe', '.dll', '.pyd'))]
     lacking = {dll: os.path.basename(f) for f in every for dll in imports(f)
-               if dll.lower() not in beside and not dll.lower().startswith(('api-ms-win-', 'ext-ms-'))}
+               if dll.lower() not in beside | OPTIONAL_DLLS and not dll.lower().startswith(('api-ms-win-', 'ext-ms-'))}
     result(not lacking, 'every DLL that is needed', '%d files looked at%s' % (
            len(every), ''.join('; no %s for %s' % i for i in list(lacking.items())[:5])))
     for kit in kits:
@@ -404,7 +416,13 @@ def check_libraries(what, rel, bat, kit, libraries, modules):
 
 
 def check_running(rel, dest, kits):
-    modules = sum(len(glob.glob(os.path.join(rel, d, '*.dll'))) for d in MODULE_DIRS)
+    absent = {n for n in OPTIONAL_DLLS if not os.path.exists(os.path.join(r'C:\Windows\System32', n))}
+    modules = 0
+    for f in (f for d in MODULE_DIRS for f in glob.glob(os.path.join(rel, d, '*.dll'))):
+        lacking = absent & {n.lower() for n in imports(f)}
+        if lacking:
+            skip('loading ' + os.path.basename(f), 'no %s on this PC' % ', '.join(lacking))
+        modules += not lacking
     env = os.path.join(rel, 'kame-msysenv.bat')
     msys = subprocess.run('cmd.exe /d /s /c ""%s" "%s""' % (win(env), win(os.path.join(rel, 'kame.exe'))),
                           env=environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True)

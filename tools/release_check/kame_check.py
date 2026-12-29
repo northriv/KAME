@@ -32,7 +32,13 @@ class Report:
 		path = os.path.join(DIR, STAGE + '.json')
 		with open(path + '.tmp', 'w', encoding='utf-8') as f:
 			json.dump(self.d, f, ensure_ascii=False, indent=1)
-		os.replace(path + '.tmp', path)
+		for i in range(100):
+			try:
+				os.replace(path + '.tmp', path)
+				return
+			except PermissionError: #Windows: check_windows_zip.py is just reading it.
+				time.sleep(0.02)
+		raise PermissionError(path)
 	def item(self, name, func):
 		try:
 			ok, detail = func()
