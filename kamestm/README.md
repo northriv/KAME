@@ -509,8 +509,8 @@ that one tries again.  From `iterate_commit()` and the like the exception comes
 out, and that transaction has changed nothing.  Up to 9.2 beta all of them could be
 committed, without any error, and a `Snapshot` of the cycle overflowed the stack.
 That there is never a cycle is proved for the model, for any number of threads and
-nodes, given that each commit treats the numbers described below as the C++ does;
-that it does was checked by reading ([tests/lean](tests/lean/README.md), `KameNum`).
+nodes ([tests/lean](tests/lean/README.md), `KameNum`).  That the model of `insert()`
+does what the C++ does was checked by reading, and with random transactions.
 
 * Usually this costs one comparison.  Each node has a number, at first the time
   when it was made, and a child has a larger one than its parent.  A node that is

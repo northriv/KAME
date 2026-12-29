@@ -125,6 +125,51 @@ theorem can_step {es : List (Fin k × Event n α)} {s : State n k α} (h : Run v
   | unbundle why es me => refine ⟨.fail, ?_⟩; simp only [step]; split <;> exact ⟨_, rfl⟩
   | _ => exact ⟨.fail, _, rfl⟩
 
+theorem step_commit {m m' : Mem n α} {g : Ghost n k} {t : Fin k} {pc pc' : Pc n α} {ch x f ops} (hp : PcInv t m g pc)
+    (h : step m pc ch = some (m', pc', .commit (.tree x f ops))) : ∃ old next, CommitInv m g (.tree x f ops) old next .done ∧ Latest m x old := by
+  have hcom : ∀ {tx y next goal}, some (committed m tx y next goal) = some (m', pc', .commit (.tree x f ops)) → goal = .done ∧ tx = .tree x f ops := by
+    intro tx y next goal h
+    cases goal <;> cases h; exact ⟨rfl, rfl⟩
+  cases pc with
+  | commit tx old next goal =>
+    cases tx <;> cases ch <;> cases goal <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
+      first
+      | (cases h; done)
+      | (obtain ⟨h1, h2⟩ := hcom h; cases h1; done)
+      | (rename_i h3 h4; cases (hcom h).2; exact ⟨_, _, hp, h4 ▸ .own h3⟩)
+  | check why up es todo =>
+    cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
+      first | (cases h; done) | (rename_i h1; exact absurd (Prod.mk.inj (Prod.mk.inj (Option.some.inj h)).2).2 (tx_arrive.2.2 _))
+  | unbundle why es me =>
+    obtain ⟨h1, h2, _, _, h3, h4⟩ := hp
+    cases why with
+    | commit tx old next goal =>
+      cases tx <;> cases es <;> cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
+        first
+        | (cases h; done)
+        | (obtain ⟨rfl, h6⟩ := hcom h
+           cases h6
+           have h5 := (h3.2 ‹m.link me.node = me.wrap›).1
+           rw [h2, show me.pkt = old from h4] at h5
+           exact ⟨_, _, h1, h5⟩)
+    | _ => cases es <;> cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;> (cases h; done)
+  | _ =>
+    cases ch <;> simp only [step, reduceCtorEq] at h <;> (repeat' split at h) <;>
+      first | (cases h; done) | exact absurd (Prod.mk.inj (Prod.mk.inj (Option.some.inj h)).2).2 (tx_bundled.2.2 _)
+
+/-- **Theorem 77 (what a transaction that commits has read is right).**  The code of a `Transaction` reads its own packets
+now and then, chooses by what it reads, and may end with an exception (`Act.write`).  Suppose that it did not, and that
+it commits.  Then its choices are right for the world at the commit, with the changes of its own up to there.  This
+includes the nodes that it has inserted online, which are not in its `Snapshot`. -/
+theorem code_ran {es : List (Fin k × Event n α)} {s : State n k α} {t : Fin k} {x f ops}
+    (h : Run v K ((t, .commit (.tree x f ops)) :: es) s) : Ran x ops ((replay ⟨v, K⟩ es).start x f) := by
+  cases h with
+  | step hr hs =>
+    obtain ⟨g, hm, hp⟩ := run_inv hr
+    obtain ⟨ch, pc', h, _⟩ := hs
+    obtain ⟨old, next, ⟨hs, R, A, hsh, _, hcl⟩, hq⟩ := step_commit (hp t) h
+    exact hsh.ran _ (fits_start hm hq hs.1 hsh (hcl.now hq))
+
 end KameDag
 
 /-! Only the standard axioms of Lean are used (`sorryAx` here would mean a hole in the proof). -/
@@ -133,3 +178,4 @@ end KameDag
 #print axioms KameDag.commit_started
 #print axioms KameDag.never_crashed
 #print axioms KameDag.can_step
+#print axioms KameDag.code_ran

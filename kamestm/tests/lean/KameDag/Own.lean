@@ -14,7 +14,7 @@ variable {n k : Nat} {α : Type}
 /-- Makes no `bad` value by itself: if none of the values it has seen is `bad`, none that it writes is. -/
 def Tx.Pure (bad : α → Prop) : Tx n α → Prop
   | .tree _ f ops => (∀ u, (∀ d v, u d = some v → ¬ bad v) → ∀ d, (u d).isSome → ¬ bad (f u d)) ∧
-      ∀ op ∈ ops, ∀ S g, op.act = .write S g → ∀ u, (∀ d v, u d = some v → ¬ bad v) → ∀ d, S d = true → ¬ bad (g u d)
+      ∀ op ∈ ops, ∀ S g, op.act = .write S g → ∀ u, (∀ d v kid, u d = some (v, kid) → ¬ bad v) → ∀ v, g u = some v → ∀ d, S d = true → ¬ bad (v d)
   | .single _ f => ∀ v, ¬ bad v → ¬ bad (f.write v v)
 
 /-- Neither `q` nor any packet inside it has a `bad` value. -/
@@ -26,7 +26,7 @@ variable {bad : α → Prop}
 def WOk (bad : α → Prop) (w : World n α) : Prop := ∀ d, ¬ bad (w.val d)
 
 theorem ops_ok {x : Fin n} : ∀ {ops : List (Op n α)} {w : World n α}, WOk bad w →
-    (∀ op ∈ ops, ∀ S g, op.act = .write S g → ∀ u, (∀ d v, u d = some v → ¬ bad v) → ∀ d, S d = true → ¬ bad (g u d)) →
+    (∀ op ∈ ops, ∀ S g, op.act = .write S g → ∀ u, (∀ d v kid, u d = some (v, kid) → ¬ bad v) → ∀ v, g u = some v → ∀ d, S d = true → ¬ bad (v d)) →
     WOk bad (applyOps x ops w) := by
   intro ops
   induction ops with
@@ -39,11 +39,14 @@ theorem ops_ok {x : Fin n} : ∀ {ops : List (Op n α)} {w : World n α}, WOk ba
     | write S g =>
       dsimp only
       split
-      · rename_i hS
-        refine h op (.head _) S g e _ (fun d v hv => ?_) d hS
-        split at hv
-        · cases hv; exact hw d
-        · cases hv
+      · rename_i v hv
+        dsimp only; split
+        · rename_i hS
+          refine h op (.head _) S g e _ (fun d v kid hv => ?_) v hv d hS
+          unfold World.reads at hv; split at hv
+          · cases hv; exact hw d
+          · cases hv
+        · exact hw d
       · exact hw d
     | _ => exact hw d
 
@@ -52,11 +55,10 @@ theorem view_ok {w : World n α} (hw : WOk bad w) {x : Fin n} : ∀ d v, w.view 
   · cases h; exact hw d
   · cases h
 
-open Classical in
 theorem write_ok {w : World n α} (hw : WOk bad w) {x : Fin n} {f : (Fin n → Option α) → Fin n → α}
     (hf : ∀ u, (∀ d v, u d = some v → ¬ bad v) → ∀ d, (u d).isSome → ¬ bad (f u d)) :
-    WOk bad { w with val := fun d => if w.below x d then f (w.view x) d else w.val d } := fun d => by
-  dsimp only; split
+    WOk bad (w.start x f) := fun d => by
+  unfold World.start; dsimp only; split
   · rename_i h; exact hf _ (view_ok hw) d (by simp [World.view, h])
   · exact hw d
 
@@ -82,20 +84,7 @@ theorem fits_now (hm : MemInv m g w) {x} {f : (Fin n → Option α) → Fin n �
     (hf : old.missing = false) (hsh : Shape x (f (old.view x)) old new ops R A) (hA : Claims m g x A) (hw : WOk bad w)
     (hp : ∀ u, (∀ d v, u d = some v → ¬ bad v) → ∀ d, (u d).isSome → ¬ bad (f u d)) :
     ∃ W, WOk bad W ∧ Fits x old A (f (old.view x)) W := by
-  classical
-  have hpl := hm.places hq hf hsh.aoff hsh.aat hA
-  have hinj := hm.place_inj hq hf hsh.aoff hsh.aat hA
-  refine ⟨_, write_ok hw hp (x := x), fun l r h => ⟨by
-      rw [hm.view hq hf]; exact ite_eq_left ((hm.below_iff hq hf _).mpr ⟨l, r, h, rfl⟩),
-      (hm.kid (hm.get_latest hq hf l r h)).symm⟩, fun l c q h l2 r h' => ?_, hinj⟩
-  have hat : At old A (l ++ c :: l2) r := .inr ⟨l, c, q, l2, h, rfl, h'⟩
-  obtain ⟨h3, _⟩ := hpl _ _ hat
-  have h4 : ¬ w.below x (dest x (l ++ c :: l2)) := fun h5 => by
-    obtain ⟨l', r', h6, h7⟩ := (hm.below_iff hq hf _).mp h5
-    cases hinj _ _ _ _ (.inl h6) hat h7
-    rw [hsh.aoff.not_get h] at h6; cases h6
-  rw [dest_append] at h3 h4
-  exact ⟨(ite_eq_right h4).trans (hm.val h3).symm, (hm.kid h3).symm⟩
+  exact ⟨_, write_ok hw hp (x := x), fits_start hm hq hf hsh hA⟩
 
 /-! ## The packets left with released nodes -/
 

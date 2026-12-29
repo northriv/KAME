@@ -103,7 +103,7 @@ theorem hardlinkExclusive_inside (h : Run v K es s) {p : Fin n} {q}
 /-! **QuiescentCheck**, **TerminalPayloadCheck**: if all that transactions do is to add 1 to what they read, a value
 has grown by the number of writes to that node.  This is so at any time. -/
 def Op.isPlusOne (op : Op n Nat) : Prop := match op.act with
-  | .write _ g => ∀ view d u, view d = some u → g view d = u + 1
+  | .write _ g => ∀ r, ∃ v, g r = some v ∧ ∀ d u kid, r d = some (u, kid) → v d = u + 1
   | _ => True
 def Tx.isPlusOne : Tx n Nat → Prop
   | .tree _ f ops => (∀ view d u, view d = some u → f view d = u + 1) ∧ ∀ op ∈ ops, op.isPlusOne
@@ -133,10 +133,10 @@ theorem applyOps_val {x a : Fin n} : ∀ {ops : List (Op n Nat)} {w : World n Na
     cases act with
     | write S g =>
       cases hS : S a
-      · simp [Op.apply, Op.writes, hS]
-      · have h0 : ∀ view d u, view d = some u → g view d = u + 1 := h0
-        simp only [Op.apply, Op.writes, hS, ite_true]
-        rw [h0 _ a (w.val a) (by simp [hS])]; omega
+      · simp only [Op.apply, Op.writes, hS]; split <;> simp [hS]
+      · obtain ⟨v, h1, h2⟩ : ∃ v, g (w.reads S) = some v ∧ ∀ d u kid, w.reads S d = some (u, kid) → v d = u + 1 := h0 _
+        simp only [Op.apply, Op.writes, hS, h1, ite_true]
+        rw [h2 a (w.val a) (w.kid a) (by simp [World.reads, hS])]; omega
     | _ => simp [Op.apply, Op.writes]
 
 theorem payloadCheck {v : Fin n → Nat} {es : List (Fin k × Event n Nat)} {s : State n k Nat} (h : Run v K es s)
@@ -155,7 +155,7 @@ theorem payloadCheck {v : Fin n → Nat} {es : List (Fin k × Event n Nat)} {s :
       have hp := hf t tx (List.mem_cons_self ..)
       cases tx with
       | tree x f ops =>
-        simp only [replay, World.apply, hits]
+        simp only [replay, World.apply, World.start, hits]
         rw [applyOps_val hp.2]
         by_cases hb : (replay ⟨v, K⟩ es).below x a
         · simp only [hb, ite_true]

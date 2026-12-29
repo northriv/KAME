@@ -225,8 +225,10 @@ def World.apply (w : World n) : Tx n Nat → World n
       | .release c => w.put p c false
       | .insert c | .online c => w.put p c true
       | .write S g =>
-        let see := fun d => if S d then some w.val[d.val]! else none
-        { w with val := ((fins n).map fun d => if S d then g see d else w.val[d.val]!).toArray }
+        let see := fun d => if S d then some (w.val[d.val]!, w.has d) else none
+        match g see with
+        | some v => { w with val := ((fins n).map fun d => if S d then v d else w.val[d.val]!).toArray }
+        | none => w
 
 /-- For a node with a complete packet: a child whose packet is in its slot says that it is in the parent, and any
 other child is elsewhere in the packet. -/
@@ -335,7 +337,7 @@ def parseOp (n : Nat) (s : String) : Option (Op n Nat) := do
   if c = 'r' then return ⟨l.dropLast, .release d⟩
   if c = 'i' then return ⟨l.dropLast, .insert d⟩
   if c = 'o' then return ⟨l.dropLast, .online d⟩
-  if c = 'p' then return ⟨[], .write l.contains fun v d => (v d).getD 0 + 1⟩
+  if c = 'p' then return ⟨[], .write l.contains fun v => some fun d => ((v d).map (·.1)).getD 0 + 1⟩
   none
 
 def parseTx (n : Nat) (s : String) : Option (Tx n Nat) := do

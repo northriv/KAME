@@ -172,6 +172,19 @@ def Slot.find (d c : Fin n) : Slot n α → Option α
   | _ => none
 end
 
+mutual
+/-- The packet of node `d`.  `x` is the node of this packet. -/
+def Packet.node (d x : Fin n) : Packet n α → Option (Packet n α)
+  | .mk v m s f => if d = x then some (.mk v m s f) else (List.finRange n).findSome? fun c => (f c).node d c
+def Slot.node (d c : Fin n) : Slot n α → Option (Packet n α)
+  | .pkt q => q.node d c
+  | _ => none
+end
+
+/-- The payload and the list of each node in `S` (`none` for the others). -/
+def Packet.reads (q : Packet n α) (S : Fin n → Bool) (x : Fin n) : Fin n → Option (α × (Fin n → Bool)) :=
+  fun d => if S d then (q.node d x).map fun r => (r.val, r.kid) else none
+
 /-- The values a transaction sees; `none` for a node that is not in the packet `q` of `x`. -/
 def Packet.view (q : Packet n α) (x : Fin n) : Fin n → Option α := fun d => q.find d x
 
@@ -207,9 +220,10 @@ inductive Act (n : Nat) (α : Type) where
   | release (c : Fin n)
   /-- `swap(tr, x, y)`: changes the order.  The model has no order, so this only sets `missing`. -/
   | swap
-  /-- `tr[*node] = ...`: reads the nodes in `S`, and writes the values of `g` to all of them.  If one of them cannot
-  be seen, this ends with an exception.  `path` is not used. -/
-  | write (S : Fin n → Bool) (g : (Fin n → Option α) → Fin n → α)
+  /-- `tr[*node] = ...`, and whatever else the code does with its own packets: reads the nodes in `S`, payloads and
+  lists, and writes the values of `g` to all of them.  If one of them cannot be seen, or if `g` gives `none`, this ends
+  with an exception.  `path` is not used. -/
+  | write (S : Fin n → Bool) (g : (Fin n → Option (α × (Fin n → Bool))) → Option (Fin n → α))
 
 /-- Whose children change, given as the path from the root of the transaction to that node. -/
 structure Op (n : Nat) (α : Type) where
@@ -484,7 +498,9 @@ def edit (tx : Tx n α) (old new : Packet n α) : List (Op n α) → Pc n α
       | none => .idle
   | ⟨_, .write S g⟩ :: ops =>
       if ∀ d, S d = true → (new.find d tx.node).isSome then
-        edit tx old (new.put S (g fun d => if S d then new.find d tx.node else none) tx.node) ops
+        match g (new.reads S tx.node) with
+        | some v => edit tx old (new.put S v tx.node) ops
+        | none => .idle
       else .idle
   | ⟨path, .swap⟩ :: ops =>                               -- `Node::swap`
       match new.edit (fun q => some (q.mark true)) path with

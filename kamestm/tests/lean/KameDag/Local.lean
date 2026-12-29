@@ -50,7 +50,9 @@ theorem edit_inv {x : Fin n} {f total} {old : Packet n α} (hs : SnapOK x old) :
       · trivial
     | write S f' =>
       rw [KameDag.edit]; split
-      · rename_i hS; exact ih ⟨_, R, A, ht', h.put hS, hg, hA⟩
+      · rename_i hS; split
+        · rename_i hv; exact ih ⟨_, R, A, ht', h.put hS hv, hg, hA⟩
+        · trivial
       · trivial
     | swap =>
       rw [KameDag.edit]; split

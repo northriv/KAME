@@ -12,7 +12,9 @@ In 69 to 71:
 * `h0`: at the start, each child has a larger number than its parent.  Nodes are made without children, so that this is
   so in every program
 * `hc`: each commit writes what the C++ does with the numbers (`AllCareful`).  A `SingleTransaction` always does: that
-  is theorem 72
+  is theorem 72.  For all others it follows from what `insert()` and the other calls do: that is theorem 78
+
+Theorem 79 is 71 without these two.
 -/
 namespace KameNum
 open KameDag KameLive
@@ -63,8 +65,9 @@ section
 omit [DecidableEq β]
 variable {w : World n (Cell β)} {kids : Fin n → List (Fin n)}
 
-/-- **Theorem 73 (`insert()` throws if and only if there would be a cycle).**  `insert()` of `c` into `p`, if nothing
-is changed by others meanwhile: `w` is the world as the transaction sees it, and `kids` its lists.
+/-- **Theorem 73 (`raiseNumber()` meets the parent if and only if there would be a cycle).**  `insert()` of `c` into `p`, if
+nothing is changed by others meanwhile: `w` is the world as the transaction sees it, and `kids` its lists.  When it meets the
+parent (`.found`), `insert()` throws.  (It also throws if `c` is on the list of `p` already, which is not in here.)
 1. If the number of `c` is the larger one, `p` is not `c`, nor below it.  There is no need to look.
 2. Otherwise `raiseNumber()` ends: it goes no deeper than there are nodes.
 3. It meets `p` if and only if `p` is `c` itself or below it.
@@ -100,16 +103,43 @@ end
 omit [DecidableEq β] in
 /-- **Theorem 76 (`raiseNumber()` comes to an end).**  Suppose that from some moment on nobody but the transactions
 inside `t` changes the numbers of the nodes in `S`, those that `t` looks at.  Then `t` raises them a finite number of times,
-however often it fails and tries again: from some step `i0` on, they stay as they are. -/
-theorem raises_end {w : World n (Cell β)} {S : Fin n → Prop} {N : Nat → Fin n → Nat} {K : Nat}
+however often it fails and tries again: from some step `i0` on, they stay as they are.  `hw`: a try only adds to the pairs
+that it has inserted. -/
+theorem raises_end {w : Nat → World n (Cell β)} {S : Fin n → Prop} {N : Nat → Fin n → Nat} {K : Nat}
+    (hw : ∀ o a c, (w o).kid a c = true → (w (o + 1)).kid a c = true)
     (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Inside w S N K i) : ∃ i0, ∀ i, i0 ≤ i → ∀ a, S a → N i a = N i0 a := by
-  obtain ⟨B, hB⟩ := inside_bounded h
+  obtain ⟨B, hB⟩ := inside_bounded hw h
   obtain ⟨i0, h1⟩ := common (n := n) (P := fun a i => S a → ∀ j, i ≤ j → N j a = N i a) fun a => by
     by_cases ha : S a
     · obtain ⟨i1, h2⟩ := bounded_stops (f := fun i => N i a) (fun i => inside_grows h i a ha) fun i => hB i a ha
       exact ⟨i1, fun i hi _ j hj => (h2 j (Nat.le_trans hi hj)).trans (h2 i hi).symm⟩
     · exact ⟨0, fun _ _ ha' => absurd ha' ha⟩
   exact ⟨i0, fun i hi a ha => h1 a i0 (Nat.le_refl _) ha i hi⟩
+
+/-! ## That the commits write what the C++ does with the numbers follows from the code -/
+
+/-- **Theorem 78 (the hypothesis of 69 to 71 holds).**  In a run where the transactions are made of the calls `set`, `swap`,
+`release`, `insert` and `raise` (`AllCoded`), each commit is `Careful`. -/
+theorem coded_careful {es : List (Fin k × Event n (Cell β))} {s : State n k (Cell β)} (h : Run v K es s) (hc : AllCoded ⟨v, K⟩ es) :
+    AllCareful ⟨v, K⟩ es := by
+  induction h with
+  | init => trivial
+  | @step es s t e s' hr hs ih =>
+    cases e with
+    | commit tx =>
+      refine ⟨?_, ih hc.2⟩
+      rcases hc.1 with ⟨x, g, rfl⟩ | ⟨x, g, cs, rfl, h1⟩
+      · exact single_careful x g
+      · have h2 : Edit ⟨v, K⟩ es ((replay ⟨v, K⟩ es).start x (startCode g)).num ((replay ⟨v, K⟩ es).start x (startCode g)).kid := by
+          rw [start_num]; exact .start
+        exact calls_edit h2 (code_ran (.step hr hs)) h1
+    | _ => exact ih hc
+
+/-- **Theorem 79 (nobody ever makes a cycle).**  Nodes are made without children.  From there on, whatever is inserted and
+released, in any number of threads at the same time, no way down from a child leads back to its parent. -/
+theorem never_cycle {es : List (Fin k × Event n (Cell β))} {s : State n k (Cell β)} (h : Run v (fun _ _ => false) es s)
+    (hc : AllCoded ⟨v, fun _ _ => false⟩ es) : Acyclic (replay ⟨v, fun _ _ => false⟩ es) :=
+  no_cycle nofun (coded_careful h hc)
 
 end KameNum
 
@@ -120,3 +150,5 @@ end KameNum
 #print axioms KameNum.single_careful
 #print axioms KameNum.insert_right
 #print axioms KameNum.raises_end
+#print axioms KameNum.coded_careful
+#print axioms KameNum.never_cycle

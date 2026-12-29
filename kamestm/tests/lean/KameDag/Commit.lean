@@ -109,6 +109,25 @@ theorem JobInv.commit (hm : MemInv m g w) {tx : Tx n α} {j : Job n α} {z} (hj 
     simp at hr; subst hr; exact h6
 
 open Classical in
+/-- At the commit, the world is as the packets of the transaction say. -/
+theorem fits_start (hm : MemInv m g w) {x} {f : (Fin n → Option α) → Fin n → α} {old new : Packet n α} {ops R A} (hq : Latest m x old)
+    (hf : old.missing = false) (hsh : Shape x (f (old.view x)) old new ops R A) (hA : Claims m g x A) :
+    Fits x old A (f (old.view x)) (w.start x f) := by
+  have hpl := hm.places hq hf hsh.aoff hsh.aat hA
+  have hinj := hm.place_inj hq hf hsh.aoff hsh.aat hA
+  refine ⟨fun l r h => ⟨by
+      rw [hm.view hq hf]; exact ite_eq_left ((hm.below_iff hq hf _).mpr ⟨l, r, h, rfl⟩),
+      (hm.kid (hm.get_latest hq hf l r h)).symm⟩, fun l c q h l2 r h' => ?_, hinj⟩
+  have hat : At old A (l ++ c :: l2) r := .inr ⟨l, c, q, l2, h, rfl, h'⟩
+  obtain ⟨h3, _⟩ := hpl _ _ hat
+  have h4 : ¬ w.below x (dest x (l ++ c :: l2)) := fun h5 => by
+    obtain ⟨l', r', h6, h7⟩ := (hm.below_iff hq hf _).mp h5
+    cases hinj _ _ _ _ (.inl h6) hat h7
+    rw [hsh.aoff.not_get h] at h6; cases h6
+  rw [dest_append] at h3 h4
+  exact ⟨(ite_eq_right h4).trans (hm.val h3).symm, (hm.kid h3).symm⟩
+
+open Classical in
 theorem commit_ok [DecidableEq α] (hm : MemInv m g w) {x f total} {old next : Packet n α} {goal}
     (hc : CommitInv m g (.tree x f total) old next goal) (hq : Latest m x old) (hdet : Det m g x) :
     Fine t m g w (some (committed m (.tree x f total) x next goal)) := by
@@ -119,23 +138,7 @@ theorem commit_ok [DecidableEq α] (hm : MemInv m g w) {x f total} {old next : P
     obtain ⟨R, A, hsh, hgo, hcl⟩ := hc
     intro _ _ _ e; cases e
     have hA := hcl.now hq
-    have hpl := hm.places hq hf hsh.aoff hsh.aat hA
-    have hinj := hm.place_inj hq hf hsh.aoff hsh.aat hA
-    have hbel : ∀ l r, At old A l r → w.below x (dest x l) → ∃ r', old.get l = some r' := fun l r h h' => by
-      obtain ⟨l', r', h1, h2⟩ := (hm.below_iff hq hf _).mp h'
-      cases hinj _ _ _ _ (.inl h1) h h2; exact ⟨r', h1⟩
-    obtain ⟨h1, h2⟩ := hsh.world { w with val := fun d => if w.below x d then f (w.view x) d else w.val d }
-      ⟨fun l r h => ⟨by
-          rw [hm.view hq hf]; exact ite_eq_left ((hm.below_iff hq hf _).mpr ⟨l, r, h, rfl⟩),
-          (hm.kid (hm.get_latest hq hf l r h)).symm⟩,
-        fun l c q h l2 r h' => by
-          have hat : At old A (l ++ c :: l2) r := .inr ⟨l, c, q, l2, h, rfl, h'⟩
-          obtain ⟨h3, _⟩ := hpl _ _ hat
-          have h4 : ¬ w.below x (dest x (l ++ c :: l2)) := fun h5 => by
-            obtain ⟨r', h6⟩ := hbel _ _ hat h5
-            rw [hsh.aoff.not_get h] at h6; cases h6
-          rw [dest_append] at h3 h4
-          exact ⟨(ite_eq_right h4).trans (hm.val h3).symm, (hm.kid h3).symm⟩, hinj⟩
+    obtain ⟨h1, h2⟩ := hsh.world _ (fits_start hm hq hf hsh hA)
     obtain ⟨h3, h4⟩ := commit_write hm t (z := none) hq hf hsh.toSwap hsh.wf hA (fun l c s h => by
         obtain ⟨h1, _, h2⟩ := hgo.now hm hcl hq hf h; exact ⟨h1, h2⟩) hdet h1
       (fun d hd => by

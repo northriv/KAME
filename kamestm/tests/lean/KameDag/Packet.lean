@@ -316,6 +316,36 @@ theorem find_isSome {l} : ∀ {q r : Packet n α} {x : Fin n}, q.get l = some r 
     · rw [List.findSome?_isSome_iff]
       exact ⟨c, List.mem_finRange c, by rw [h1]; simpa [Slot.find] using ih (x := c) h2⟩
 
+theorem node_eq {q : Packet n α} {d x : Fin n} : q.node d x = if d = x then some q else
+    (List.finRange n).findSome? fun c => (q.sub c).node d c := by cases q; rw [Packet.node]; rfl
+
+/-- The packet found is that at the end of a path. -/
+theorem node_some {d : Fin n} {p : Packet n α} (q : Packet n α) : ∀ x, q.node d x = some p →
+    ∃ l, q.get l = some p ∧ dest x l = d := by
+  refine Packet.rec (motive_1 := fun q => ∀ x, q.node d x = some p → ∃ l, q.get l = some p ∧ dest x l = d)
+    (motive_2 := fun s => ∀ c, s.node d c = some p → ∃ q, s = .pkt q ∧ ∃ l, q.get l = some p ∧ dest c l = d) ?_ ?_ ?_ ?_ q
+  · intro w m t f ih x h
+    rw [node_eq] at h
+    split at h
+    · rename_i e; cases h; exact ⟨[], get_nil, e.symm⟩
+    · obtain ⟨c, _, h⟩ := List.exists_of_findSome?_eq_some h
+      obtain ⟨s, e, l, h1, h2⟩ := ih c c h
+      exact ⟨c :: l, by rw [get_cons_pkt (q := .mk w m t f) e]; exact h1, h2⟩
+  · intro c h; simp [Slot.node] at h
+  · intro c h; simp [Slot.node] at h
+  · intro q ih c h; exact ⟨q, rfl, ih c (by simpa [Slot.node] using h)⟩
+
+theorem node_isSome {l} : ∀ {q r : Packet n α} {x : Fin n}, q.get l = some r → (q.node (dest x l) x).isSome := by
+  induction l with
+  | nil => intro q r x _; rw [node_eq]; simp
+  | cons c l ih =>
+    intro q r x h
+    obtain ⟨s, h1, h2⟩ := get_cons_some h
+    rw [node_eq]; split
+    · rfl
+    · rw [List.findSome?_isSome_iff]
+      exact ⟨c, List.mem_finRange c, by rw [h1]; simpa [Slot.node] using ih (x := c) h2⟩
+
 theorem renew_find {k} {d : Fin n} (q : Packet n α) : ∀ x l, (q.renew k l).find d x = q.find d x := by
   refine Packet.rec (motive_1 := fun q => ∀ x l, (q.renew k l).find d x = q.find d x)
     (motive_2 := fun s => ∀ q, s = .pkt q → ∀ x l, (q.renew k l).find d x = q.find d x) ?_ ?_ ?_ ?_ q

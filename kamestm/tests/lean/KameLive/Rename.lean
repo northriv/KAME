@@ -185,9 +185,11 @@ theorem edit_re {tx : Tx n α} {old} : ∀ {ops new}, rPc ρ (edit tx old new op
       | some q => exact edit_re
     | write S g =>
       simp only [edit]
-      rw [show (fun d => if S d then (rK ρ new).find d tx.node else none) = fun d => if S d then new.find d tx.node else none from funext fun d => by rw [find_re],
-        put_re hi h0]
-      exact (ite_re (f := rPc ρ) (forall_congr' fun d => by rw [find_re]) (fun _ => edit_re.symm) fun _ => rfl).symm
+      rw [reads_re]
+      refine (ite_re (f := rPc ρ) (forall_congr' fun d => by rw [find_re]) (fun _ => ?_) fun _ => rfl).symm
+      cases g (new.reads S tx.node) with
+      | none => rfl
+      | some v => dsimp only; rw [put_re hi h0]; exact edit_re.symm
     | release c =>
       simp only [edit]; rw [ed (g := Packet.drop c) fun q => rK_drop h0, rK_slot, rK_slot]
       cases new.edit (Packet.drop c) path with

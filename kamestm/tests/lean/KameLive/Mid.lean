@@ -236,7 +236,9 @@ theorem edit_cases {tx : Tx n α} {old : Packet n α} : ∀ (ops : List (Op n α
         · exact .inr (.inr (.inl ⟨nx', path, c, ops, Nat.lt_succ_self _, by simp only [edit, h]; exact ite_eq_right hp⟩))
     | write S g =>
       by_cases h : ∀ d, S d = true → (nx.find d tx.node).isSome
-      · exact up _ (by simp only [edit]; exact ite_eq_left h)
+      · cases h2 : g (nx.reads S tx.node) with
+        | none => exact .inl (by simp only [edit, h2]; exact ite_eq_left h)
+        | some v => exact up _ (by simp only [edit, h2]; exact ite_eq_left h)
       · exact .inl (by simp only [edit]; exact ite_eq_right h)
     | swap =>
       cases h : nx.edit (fun q => some (q.mark true)) path with

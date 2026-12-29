@@ -237,7 +237,7 @@ theorem Edit.inv {N K} (h : Edit w₀ es N K) : (∀ a, (replay w₀ es).num a �
       dsimp only; rw [ite_eq_left ha]
       cases e : T b with
       | true => exact .inr (.inl (by simpa using h1))
-      | false => exact .inr (.inr ⟨_, h1, hs b e⟩)
+      | false => exact .inr ((hs b e).elim (fun h => .inr ⟨_, h1, h⟩) fun h => .inl (by simpa [← h] using h1))
   | @link N K p c _ hc ih =>
     refine ⟨ih.1, fun a b hab => ?_⟩
     by_cases ha : a = p
@@ -277,5 +277,124 @@ theorem ordered (h0 : Ordered w₀) : ∀ {es : List (Fin k × Event n (Cell β)
       · exact h1
       · exact Nat.lt_of_lt_of_le h1 (Nat.le_trans h2 (Nat.le_trans (grow c h.tail) (hg c)))
     | _ => exact ih
+
+/-! ## The code -/
+
+theorem applyOps_append {n : Nat} {α : Type} {x : Fin n} : ∀ {l l' : List (Op n α)} {w : World n α}, applyOps x (l ++ l') w = applyOps x l' (applyOps x l w)
+  | [], _, _ => rfl
+  | _ :: l, _, _ => applyOps_append (l := l)
+theorem ran_append {n : Nat} {α : Type} {x : Fin n} : ∀ {l l' : List (Op n α)} {w : World n α}, Ran x (l ++ l') w → Ran x l w ∧ Ran x l' (applyOps x l w)
+  | [], _, _, h => ⟨trivial, h⟩
+  | _ :: l, _, _, h => ⟨⟨h.1, (ran_append (l := l) h.2).1⟩, (ran_append (l := l) h.2).2⟩
+
+theorem start_num {w : World n (Cell β)} {x} {g : (Fin n → Option (Cell β)) → Fin n → β} : (w.start x (startCode g)).num = w.num := by
+  funext a
+  unfold World.start World.num
+  dsimp only; split
+  · rename_i h; show Option.getD (Option.map _ (w.view x a)) 0 = _
+    unfold World.view; rw [ite_eq_left h]; rfl
+  · rfl
+
+/-- One write, if the code does not throw. -/
+theorem write_num {w : World n (Cell β)} {x path S} {g : Own n β → Option (Fin n → Cell β)} {v} (h : g (w.reads S) = some v) :
+    ((Op.apply x ⟨path, .write S g⟩ w).num = fun a => if S a = true then (v a).num else w.num a) ∧ (Op.apply x ⟨path, .write S g⟩ w).kid = w.kid := by
+  simp only [Op.apply, h]
+  refine ⟨funext fun a => ?_, trivial⟩
+  unfold World.num; dsimp only; split <;> rfl
+
+theorem reads_none {w : World n (Cell β)} {S : Fin n → Bool} {a} (h : S a = false) : w.reads S a = none := by unfold World.reads; rw [h]; rfl
+theorem reads_some {w : World n (Cell β)} {S : Fin n → Bool} {a} (h : S a = true) : w.reads S a = some (w.val a, w.kid a) := by unfold World.reads; rw [h]; rfl
+
+theorem raiseCode_ok {live : Fin n → Nat} {p y : Fin n} {number d} {r : Own n β} {v} (h : raiseCode live p number y d r = some v) :
+    ∃ N, raise r.kids p (n + 1) number y (r.num live) = .ok N ∧ (∀ a, r a = none → N a = live a) ∧ ∀ a, (v a).num = N a := by
+  unfold raiseCode at h
+  split at h
+  · rename_i N h1
+    split at h
+    · rename_i h2; cases h; exact ⟨N, h1, fun a ha => h2 a (by rw [ha]; rfl), fun _ => rfl⟩
+    · cases h
+  · cases h
+
+/-- What `raiseCode` writes, in terms of `Edit`. -/
+theorem edit_raise {w : World n (Cell β)} (hE : Edit w₀ es w.num w.kid) {live : Fin n → Nat} {S x path}
+    (hs : ∀ a, S a = false → Seen w₀ es a (live a) ∨ live a = w.num a) {g : Own n β → Option (Fin n → Cell β)} {v} (hv : g (w.reads S) = some v)
+    {p y number d} (h : raiseCode live p number y d (w.reads S) = some v) :
+    let w' := Op.apply x ⟨path, .write S g⟩ w
+    Edit w₀ es w'.num w'.kid ∧ (S p = true → w'.num p = w.num p) ∧ (number < w'.num y ∨ ∃ m, number < m ∧ Seen w₀ es y m) := by
+  obtain ⟨N, h1, h2, h3⟩ := raiseCode_ok h
+  obtain ⟨h4, h5⟩ := write_num (x := x) (path := path) hv
+  obtain ⟨hR, h6⟩ := raise_ok h1
+  have hout : ∀ a, S a = false → Seen w₀ es a (N a) ∨ N a = w.num a := fun a ha => by rw [h2 a (reads_none ha)]; exact hs a ha
+  have hnum : ∀ a, S a = true → Own.num (w.reads S) live a = w.num a := fun a ha => by unfold Own.num; rw [reads_some ha]; rfl
+  have h4 : (Op.apply x ⟨path, .write S g⟩ w).num = fun a => if S a = true then N a else w.num a := h4.trans (funext fun a => by rw [h3])
+  dsimp only
+  rw [h4, h5]
+  refine ⟨.raise S hE (fun a ha => ⟨hnum a ha, fun b hb => ?_⟩) h1 hout, fun hp => ?_, ?_⟩
+  · unfold Own.kids; rw [reads_some ha]; exact List.mem_filter.mpr ⟨List.mem_finRange b, hb⟩
+  · dsimp only; rw [ite_eq_left hp, hR.parent, hnum p hp]
+  · cases hy : S y with
+    | true => exact .inl (by dsimp only; rw [hy]; exact h6)
+    | false => exact (hout y hy).elim (fun h => .inr ⟨_, h6, h⟩) fun h => .inl (by dsimp only; rw [hy, ← h]; exact h6)
+
+theorem call_edit {c : Call n β} {x : Fin n} {w : World n (Cell β)} (hE : Edit w₀ es w.num w.kid) (hr : Ran x (c.ops x) w)
+    (hs : ∀ a m, c.saw a = some m → Seen w₀ es a m ∨ m = w.num a) :
+    Edit w₀ es (applyOps x (c.ops x) w).num (applyOps x (c.ops x) w).kid := by
+  cases c with
+  | set S g =>
+    obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (hr.1 _ _ rfl)
+    obtain ⟨h1, h2⟩ := write_num (x := x) (path := []) hv
+    show Edit w₀ es (Op.apply x _ w).num (Op.apply x _ w).kid
+    rw [h1, h2]
+    rw [show (fun a => if S a = true then (v a).num else w.num a) = w.num from funext fun a => ?_]
+    · exact hE
+    · split
+      · rename_i ha
+        obtain ⟨u, _, rfl⟩ := Option.map_eq_some_iff.mp hv
+        show Own.num (w.reads S) (fun _ => 0) a = _
+        unfold Own.num; rw [reads_some ha]; rfl
+      · rfl
+  | swap path => exact hE
+  | release path c =>
+    refine .unlink hE fun a b h => ?_
+    have h : upd w.kid (dest x path) (upd (w.kid (dest x path)) c false) a b = true := h
+    by_cases e : a = dest x path
+    · subst e; rw [upd_same] at h
+      by_cases e : b = c
+      · subst e; rw [upd_same] at h; cases h
+      · rwa [upd_ne _ _ e] at h
+    · rwa [upd_ne _ _ e] at h
+  | insert path c online S live =>
+    obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (hr.1 _ _ rfl)
+    have h := hv
+    unfold insertCode at h
+    split at h
+    · rename_i q K hq
+      have hp : S (dest x path) = true := by
+        cases e : S (dest x path) with
+        | true => rfl
+        | false => rw [reads_none e] at hq; cases hq
+      rw [reads_some hp] at hq
+      obtain ⟨h1, h2, h3⟩ := edit_raise (x := x) (path := path) hE (fun a ha => hs a _ (by show (if S a then _ else _) = _; rw [ha]; rfl)) hv h
+      have hq : q.num = w.num (dest x path) := by cases hq; rfl
+      rw [hq, ← h2 hp] at h3
+      have := Edit.link h1 h3
+      cases online <;> exact this
+    · cases h
+  | raise p number S live =>
+    obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (hr.1 _ _ rfl)
+    have h := hv
+    unfold insideCode at h
+    split at h
+    · exact (edit_raise (x := x) (path := []) hE (fun a ha => hs a _ (by show (if S a then _ else _) = _; rw [ha]; rfl)) hv h).1
+    · cases h
+
+theorem calls_edit {x : Fin n} : ∀ {cs : List (Call n β)} {w : World n (Cell β)}, Edit w₀ es w.num w.kid → Ran x (cs.flatMap (Call.ops x)) w →
+    Saw w₀ es x cs w → Edit w₀ es (applyOps x (cs.flatMap (Call.ops x)) w).num (applyOps x (cs.flatMap (Call.ops x)) w).kid
+  | [], _, hE, _, _ => hE
+  | c :: cs, w, hE, hr, hs => by
+    rw [List.flatMap_cons] at hr ⊢
+    rw [applyOps_append]
+    obtain ⟨h1, h2⟩ := ran_append hr
+    exact calls_edit (call_edit hE h1 hs.1) h2 hs.2
 
 end KameNum

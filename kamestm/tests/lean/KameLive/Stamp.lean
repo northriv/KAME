@@ -139,6 +139,35 @@ theorem findS_re {d : Fin n} : ∀ {s : Slot n α} {x}, (rS ρ s).find d x = s.f
   | .pkt q, x => by rw [rS, Slot.find, Slot.find]; exact find_re (q := q)
 end
 theorem view_re {q : Packet n α} {x} : (rK ρ q).view x = q.view x := funext fun _ => find_re
+theorem findSome_map {β γ δ : Type} {f : β → Option γ} {g : γ → δ} : ∀ l : List β, l.findSome? (fun c => (f c).map g) = (l.findSome? f).map g
+  | [] => rfl
+  | a :: l => by
+    rw [List.findSome?_cons, List.findSome?_cons]
+    cases f a with
+    | none => exact findSome_map l
+    | some _ => rfl
+mutual
+theorem node_re {d : Fin n} : ∀ {q : Packet n α} {x}, (rK ρ q).node d x = (q.node d x).map (rK ρ)
+  | .mk v m s f, x => by
+    rw [rK, Packet.node, Packet.node]
+    rw [show (fun c => (rS ρ (f c)).node d c) = fun c => ((f c).node d c).map (rK ρ) from funext fun c => nodeS_re (s := f c), findSome_map]
+    split
+    · show some _ = some _; rw [rK]
+    · rfl
+theorem nodeS_re {d : Fin n} : ∀ {s : Slot n α} {x}, (rS ρ s).node d x = (s.node d x).map (rK ρ)
+  | .no, _ => by rw [rS]; rfl
+  | .null, _ => by rw [rS]; rfl
+  | .pkt q, x => by rw [rS, Slot.node, Slot.node]; exact node_re (q := q)
+end
+theorem reads_re {q : Packet n α} {S : Fin n → Bool} {x} : (rK ρ q).reads S x = q.reads S x := funext fun d => by
+  unfold Packet.reads; rw [node_re]
+  split
+  · cases q.node d x with
+    | none => rfl
+    | some r =>
+      cases r
+      exact congrArg some (Prod.ext (by rw [rK]; rfl) (funext fun _ => rK_kid))
+  · rfl
 mutual
 theorem nulls_re {ok : Fin n → Bool} : ∀ {q : Packet n α}, (rK ρ q).nulls ok = q.nulls ok
   | .mk v m s f => by

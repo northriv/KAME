@@ -538,7 +538,9 @@ theorem edit_cases2 {old : Packet n α} : ∀ (ops : List (Op n α)) (nx : Packe
             by simp only [edit, h]; exact ite_eq_right hp⟩))
     | write S g =>
       by_cases h : ∀ d, S d = true → (nx.find d (Tx.tree x f ops0).node).isSome
-      · exact up _ (fun _ _ e => by cases e) (by simp only [edit]; exact ite_eq_left h)
+      · cases h2 : g (nx.reads S (Tx.tree x f ops0).node) with
+        | none => exact .inl (by simp only [edit, h2]; exact ite_eq_left h)
+        | some v => exact up _ (fun _ _ e => by cases e) (by simp only [edit, h2]; exact ite_eq_left h)
       · exact .inl (by simp only [edit]; exact ite_eq_right h)
     | swap =>
       cases h : nx.edit (fun q => some (q.mark true)) path with

@@ -151,6 +151,7 @@ released and inserted. -/
   /-- The place where a child was inserted online had no packet of it at the start (unless that place is inside the
 packet at the start). -/
   onl : ∀ l c, ⟨l, .online c⟩ ∈ ops → ∃ r, At old A l r ∧ ((∀ s, r.sub c ≠ .pkt s) ∨ old.get l = some r)
+  ran : ∀ W, Fits x old A v0 W → Ran x ops W
   world : ∀ W, Fits x old A v0 W →
     (∀ l r', At new R l r' → r'.val = (applyOps x ops W).val (dest x l) ∧ r'.kid = (applyOps x ops W).kid (dest x l)) ∧
     ∀ d, (∀ l r, At old A l r → dest x l ≠ d) →
@@ -161,6 +162,12 @@ theorem applyOps_snoc {x : Fin n} {done op} {W : World n α} :
   induction done generalizing W with
   | nil => rfl
   | cons o done ih => exact ih
+
+theorem Ran.snoc {x : Fin n} {done op} : ∀ {W : World n α}, Ran x done W →
+    (∀ S g, op.act = .write S g → (g ((applyOps x done W).reads S)).isSome = true) → Ran x (done ++ [op]) W := by
+  induction done with
+  | nil => exact fun _ h => ⟨h, trivial⟩
+  | cons o done ih => exact fun h h' => ⟨h.1, ih h.2 h'⟩
 
 theorem upd_eta {ι β} [DecidableEq ι] (f : ι → β) (i : ι) : upd f i (f i) = f := by
   funext j; by_cases h : j = i
@@ -209,6 +216,7 @@ theorem Shape.edit (h : Shape x v0 old new ops R A) {path} {φ : Packet n α →
       ((∃ r0 s0, old.get path = some r0 ∧ r0.sub d = .pkt s0) ∨ ∃ q, (path, d, q) ∈ A))
     (hon : ∀ op, op ∈ ops → op ∈ ops')
     (hon' : ∀ l c, ⟨l, .online c⟩ ∈ ops' → ⟨l, .online c⟩ ∈ ops ∨ l = path ∧ ∀ r r', φ r = some r' → r.kid c = false)
+    (hran : ∀ W, Ran x ops W → Ran x ops' W)
     (hop : ∀ W r r', φ r = some r' → (applyOps x ops W).kid (dest x path) = r.kid →
       (applyOps x ops' W).val = (applyOps x ops W).val ∧
       (applyOps x ops' W).kid = upd (applyOps x ops W).kid (dest x path) r'.kid) :
@@ -236,7 +244,7 @@ theorem Shape.edit (h : Shape x v0 old new ops R A) {path} {φ : Packet n α →
     · exact h.roff _ _ _ hm _ h5 _ ((h1 _ _ hφ).2.2 c s hs)
   refine ⟨fun l r' hr => ?_, edit_wf (fun r r' _ => hwf r r') h.wf he, fun l c k hm => ?_, fun l c k hm r' hr s hs => ?_,
     fun l c k hm => ?_, fun l c k k' hm hm' => ?_, h.aoff, h.auniq, h.aat, fun l c q hm r' hr => ?_,
-    fun l c q hm => hon _ (h.aon l c q hm), fun l c hm => ?_, fun W hW => ?_⟩
+    fun l c q hm => hon _ (h.aon l c q hm), fun l c hm => ?_, fun W hW => hran W (h.ran W hW), fun W hW => ?_⟩
   · obtain ⟨r, h5, h6⟩ := key l r' hr
     obtain ⟨r1, h7, h8, h9, h10⟩ := h.src l r h5
     refine ⟨r1, h7, ?_, fun c s hs => ?_, fun c s' hs => ?_⟩
@@ -333,8 +341,20 @@ theorem Shape.renew (h : Shape x v0 old new ops R A) {i p} (hp : ∃ r, new.get 
     obtain ⟨r, h1⟩ := h0.to_renew (i := i) (p := p)
     obtain ⟨r1, h2, _, _, h3, h4⟩ := h1.of_renew
     cases At.uniq h.aoff h.auniq h2 h0; exact ⟨r, h1, h3, h4⟩
+  have hF : ∀ W, Fits x (old.renew i p) A v0 W → Fits x old A v0 W := fun W hW => by
+    refine ⟨fun l r hr => ?_, hW.att, fun l l' r r' h1 h2 hd => ?_⟩
+    · obtain ⟨r1, h3⟩ := renew_get' (k := i) (l := p) hr
+      obtain ⟨r2, h4, h5⟩ := renew_get h3
+      rw [hr] at h4; cases h4
+      obtain ⟨h6, h7⟩ := hW.inn l r1 h3
+      refine ⟨h6, h7.trans ?_⟩
+      rcases h5 with rfl | ⟨_, _, _, rfl⟩
+      · rfl
+      · exact renew_kid
+    · obtain ⟨_, h1⟩ := h1.to_renew (i := i) (p := p); obtain ⟨_, h2⟩ := h2.to_renew (i := i) (p := p)
+      exact hW.inj _ _ _ _ h1 h2 hd
   refine ⟨fun l r' hr => ?_, h.wf, h.rwf, h.roff, fun l c k hm => ?_, h.runiq, fun l c q hm r hr s hc => ?_, h.auniq,
-    fun l c q hm => ?_, h.anew, h.aon, fun l c hm => ?_, fun W hW => ?_⟩
+    fun l c q hm => ?_, h.anew, h.aon, fun l c hm => ?_, fun W hW => h.ran W (hF W hW), fun W hW => ?_⟩
   · obtain ⟨r0, h1, h2, h3, h4⟩ := h.src l r' hr
     obtain ⟨r, h5, h6, h7⟩ := fwd h1
     refine ⟨r, h5, ?_, fun c s hc => ?_, fun c s hc => ?_⟩
@@ -364,19 +384,7 @@ theorem Shape.renew (h : Shape x v0 old new ops R A) {i p} (hp : ∃ r, new.get 
       rcases h3 with h3 | ⟨l1, c1, k1, l2, h7, rfl, _⟩
       · exact h3
       · rw [h.aoff.not_get h7] at h2; cases h2
-  · have hF : Fits x old A v0 W := by
-      refine ⟨fun l r hr => ?_, hW.att, fun l l' r r' h1 h2 hd => ?_⟩
-      · obtain ⟨r1, h3⟩ := renew_get' (k := i) (l := p) hr
-        obtain ⟨r2, h4, h5⟩ := renew_get h3
-        rw [hr] at h4; cases h4
-        obtain ⟨h6, h7⟩ := hW.inn l r1 h3
-        refine ⟨h6, h7.trans ?_⟩
-        rcases h5 with rfl | ⟨_, _, _, rfl⟩
-        · rfl
-        · exact renew_kid
-      · obtain ⟨_, h1⟩ := h1.to_renew (i := i) (p := p); obtain ⟨_, h2⟩ := h2.to_renew (i := i) (p := p)
-        exact hW.inj _ _ _ _ h1 h2 hd
-    obtain ⟨h1, h2⟩ := h.world W hF
+  · obtain ⟨h1, h2⟩ := h.world W (hF W hW)
     exact ⟨h1, fun d hd => h2 d fun l r hr => by obtain ⟨r1, h3⟩ := hr.to_renew (i := i) (p := p); exact hd l r1 h3⟩
 
 /-- Makes the root `missing`. -/
@@ -385,7 +393,7 @@ theorem Shape.markKids (h : Shape x v0 old new ops R A) : Shape x v0 old new.mar
     (fun r r' e => by cases e; exact ⟨markKids_stamp, markKids_val, fun d s hd => by rwa [markKids_sub] at hd⟩)
     (fun r r' hw e => by cases e; exact hw.markKids)
     (fun r r' _ e d s hd => by cases e; exact .inl (by rwa [markKids_sub])) (fun _ h => h) (fun _ h => .inl h)
-    (fun _ h => h) (fun _ _ h => .inl h)
+    (fun _ h => h) (fun _ _ h => .inl h) (fun _ h => h)
     (fun W r r' e hk => by cases e; exact ⟨rfl, by rw [markKids_kid, ← hk, upd_eta]⟩)
 
 theorem add_spec {c : Fin n} {r r' : Packet n α} (h : r.add c = some r') :
@@ -403,7 +411,8 @@ theorem drop_spec {c : Fin n} {r r' : Packet n α} (h : r.drop c = some r') :
 theorem Shape.add (h : Shape x v0 old new ops R A) {path c act} (ha : act = .insert c ∨ act = .online c)
     (he : new.edit (Packet.add c) path = some new') : Shape x v0 old new' (ops ++ [⟨path, act⟩]) R A := by
   refine h.edit he (fun r r' e => ?_) (fun r r' hw e => ?_) (fun r r' _ e d s hd => .inl ?_) (fun _ h => h)
-    (fun _ h => .inl h) (fun _ h => List.mem_append_left _ h) (fun l d hm => ?_) (fun W r r' e hk => ?_)
+    (fun _ h => .inl h) (fun _ h => List.mem_append_left _ h) (fun l d hm => ?_)
+    (fun _ h => h.snoc fun _ _ e => by rcases ha with rfl | rfl <;> cases e) (fun W r r' e hk => ?_)
   case refine_4 =>
     refine (List.mem_append.mp hm).imp id fun hm => ?_
     have hm := List.mem_singleton.mp hm
@@ -433,7 +442,8 @@ theorem Shape.swap (h : Shape x v0 old new ops R A) {path}
     Shape x v0 old new' (ops ++ [⟨path, .swap⟩]) R A := by
   refine h.edit he (fun r r' e => ?_) (fun r r' hw e => ?_) (fun r r' _ e d s hd => .inl ?_) (fun _ h => h)
     (fun _ h => .inl h) (fun _ h => List.mem_append_left _ h)
-    (fun l d hm => .inl ((List.mem_append.mp hm).resolve_right fun h => by cases List.mem_singleton.mp h)) (fun W r r' e hk => ?_)
+    (fun l d hm => .inl ((List.mem_append.mp hm).resolve_right fun h => by cases List.mem_singleton.mp h))
+    (fun _ h => h.snoc fun _ _ e => by cases e) (fun W r r' e hk => ?_)
   all_goals cases e
   · exact ⟨.inr rfl, rfl, fun d s hd => hd⟩
   · exact hw.of_sub rfl nofun
@@ -459,7 +469,8 @@ theorem Shape.release (h : Shape x v0 old new ops R A) {path c}
     · exact .tail _ he
   refine h.edit he (fun r r' e => ⟨?_, ?_, fun d s hd => ?_⟩) (fun r r' hw e => ?_) (fun r r' hr e d s hd => ?_) hle
     (fun e he => ?_) (fun _ h => List.mem_append_left _ h)
-    (fun l d hm => .inl ((List.mem_append.mp hm).resolve_right fun h => by cases List.mem_singleton.mp h)) (fun W r r' e hk => ?_)
+    (fun l d hm => .inl ((List.mem_append.mp hm).resolve_right fun h => by cases List.mem_singleton.mp h))
+    (fun _ h => h.snoc fun _ _ e => by cases e) (fun W r r' e hk => ?_)
   · rw [(drop_spec e).2]; exact .inr rfl
   · rw [(drop_spec e).2]; rfl
   · by_cases hdc : d = c
@@ -539,10 +550,12 @@ theorem Shape.attach (h : Shape x v0 old new ops R A) {path c q}
       rw [← e, h.roff.not_get hm] at hg; cases hg
   have hslot : ∀ d, d ≠ c → (r0.set c (.pkt q)).sub d = r0.sub d := fun d hd => upd_ne _ _ hd
   have hset : (r0.set c (.pkt q)).sub c = .pkt q := upd_same ..
+  have hF : ∀ W, Fits x old ((path, c, q) :: A) v0 W → Fits x old A v0 W := fun W hW =>
+    ⟨hW.inn, fun l c q hm => hW.att l c q (.tail _ hm), fun l l' r r' h1 h2 => hW.inj l l' r r' (mono h1) (mono h2)⟩
   refine ⟨fun l r' hr => ?_, edit_wf (fun r r' h1 hw e => ?_) h.wf he, h.rwf, fun l d k hm r' hr s hs => ?_,
     fun l d k hm => (h.rold l d k hm).imp id fun ⟨q, h⟩ => ⟨q, .tail _ h⟩, h.runiq, fun l d k hm r hr s hs => ?_,
     fun l d k k' hm hm' => ?_, fun l d k hm => ?_, fun l d k hm r' hr => ?_, fun l d k hm => ?_,
-    fun l d hm => (h.onl l d hm).imp fun r hr => ⟨mono hr.1, hr.2⟩, fun W hW => ?_⟩
+    fun l d hm => (h.onl l d hm).imp fun r hr => ⟨mono hr.1, hr.2⟩, fun W hW => h.ran W (hF W hW), fun W hW => ?_⟩
   · rcases key l r' hr with ⟨r, h5, h6⟩ | ⟨l2, rfl, h5⟩
     · obtain ⟨r1, h7, h8, h9, h10⟩ := h.src l r h5
       refine ⟨r1, mono h7, ?_, fun d s hs => ?_, fun d s' hs => ?_⟩
@@ -608,8 +621,7 @@ theorem Shape.attach (h : Shape x v0 old new ops R A) {path c q}
   · rcases List.mem_cons.mp hm with e | hm
     · cases e; exact hon
     · exact h.aon _ _ _ hm
-  · obtain ⟨h5, h6⟩ := h.world W ⟨hW.inn, fun l c q hm => hW.att l c q (.tail _ hm), fun l l' r r' h1 h2 =>
-      hW.inj l l' r r' (mono h1) (mono h2)⟩
+  · obtain ⟨h5, h6⟩ := h.world W (hF W hW)
     refine ⟨fun l r' hr => ?_, fun d hd => h6 d fun l r hr => hd l r (mono hr)⟩
     rcases key l r' hr with ⟨r, h7, h8⟩ | ⟨l2, rfl, h7⟩
     · obtain ⟨h9, h10⟩ := h5 l r h7
@@ -653,6 +665,7 @@ theorem Shape.start (hw : WF x old) : Shape x v0 old (old.write v0 x) [] [] [] w
   anew _ _ _ h := by cases h
   aon _ _ _ h := by cases h
   onl _ _ h := by cases h
+  ran _ _ := trivial
   world W hW := by
     refine ⟨fun l r' h => ?_, fun _ _ => ⟨rfl, rfl⟩⟩
     rcases h with h | ⟨_, _, _, _, h, _⟩
@@ -667,10 +680,26 @@ theorem Shape.start (hw : WF x old) : Shape x v0 old (old.write v0 x) [] [] [] w
         cases r.sub d <;> rfl
     · cases h
 
+omit [DecidableEq α] in
+/-- What the code reads in its own packets is what the world says, with the changes so far. -/
+theorem Shape.reads (h : Shape x v0 old new ops R A) {S} (hS : ∀ d, S d = true → (new.find d x).isSome) {W} (hW : Fits x old A v0 W) :
+    new.reads S x = (applyOps x ops W).reads S := by
+  funext d
+  unfold Packet.reads World.reads
+  split
+  · rename_i hd
+    obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (hS d hd)
+    obtain ⟨l, r, h3, rfl, _⟩ := find_some new x hv
+    obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (node_isSome (x := x) h3)
+    obtain ⟨l', h5, h6⟩ := node_some new x hp
+    obtain ⟨h7, h8⟩ := (h.world W hW).1 l' p (.inl h5)
+    rw [hp, ← h6, ← h7, ← h8]; rfl
+  · rfl
+
 /-- `tr[*node] = ...`. -/
-theorem Shape.put (h : Shape x v0 old new ops R A) {path S g} (hS : ∀ d, S d = true → (new.find d x).isSome) :
-    Shape x v0 old (new.put S (g fun d => if S d then new.find d x else none) x) (ops ++ [⟨path, .write S g⟩]) R A := by
-  generalize hg : (g fun d => if S d then new.find d x else none) = g'
+theorem Shape.put (h : Shape x v0 old new ops R A) {path S g g'} (hS : ∀ d, S d = true → (new.find d x).isSome)
+    (hg : g (new.reads S x) = some g') :
+    Shape x v0 old (new.put S g' x) (ops ++ [⟨path, .write S g⟩]) R A := by
   have key : ∀ l r', At (new.put S g' x) R l r' → ∃ r, At new R l r ∧
       ((new.get l = some r ∧ r' = r.put S g' (dest x l)) ∨ (new.get l = none ∧ r' = r)) := by
     rintro l r' (hl | ⟨l1, c, k, l2, hm, rfl, hk⟩)
@@ -686,7 +715,8 @@ theorem Shape.put (h : Shape x v0 old new ops R A) {path S g} (hS : ∀ d, S d =
     · exact .rfl
   refine ⟨fun l r' hr => ?_, h.wf.put, h.rwf, fun l c k hm r' hr s hs => ?_, h.rold, h.runiq, h.aoff, h.auniq, h.aat,
     fun l c q hm r' hr => ?_, fun l c q hm => List.mem_append_left _ (h.aon l c q hm),
-    fun l c hm => h.onl l c ((List.mem_append.mp hm).resolve_right fun h => by cases List.mem_singleton.mp h), fun W hW => ?_⟩
+    fun l c hm => h.onl l c ((List.mem_append.mp hm).resolve_right fun h => by cases List.mem_singleton.mp h),
+    fun W hW => (h.ran W hW).snoc fun S1 g1 e => ?_, fun W hW => ?_⟩
   · obtain ⟨r, h1, h2⟩ := key l r' hr
     obtain ⟨r0, h3, h4, h5, h6⟩ := h.src l r h1
     refine ⟨r0, h3, ?_, fun c s hs => (h5 c s hs).imp (pkt h2 c).mpr id, fun c s hs => ?_⟩
@@ -700,32 +730,26 @@ theorem Shape.put (h : Shape x v0 old new ops R A) {path S g} (hS : ∀ d, S d =
     obtain ⟨s', hs⟩ := (pkt h2 c).mp ⟨s, hs⟩; exact h.roff _ _ _ hm _ h1 _ hs
   · obtain ⟨r, h1, h2⟩ := key l r' hr
     exact (h.anew _ _ _ hm _ h1).imp (pkt h2 c).mpr id
+  · cases e; rw [← h.reads hS hW, hg]; rfl
   · obtain ⟨h1, h2⟩ := h.world W hW
     -- all the nodes to write to can be seen
-    have seen : ∀ d, S d = true → ∃ l r, new.get l = some r ∧ dest x l = d ∧ new.find d x = some ((applyOps x ops W).val d) := by
-      intro d hd
+    have seen : ∀ d, S d = true → ∃ l r, new.get l = some r ∧ dest x l = d := fun d hd => by
       obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (hS d hd)
-      obtain ⟨l, r, h3, h4, h5⟩ := find_some new x hv
-      refine ⟨l, r, h3, h4, ?_⟩
-      rw [hv, ← h4, ← (h1 l r (.inl h3)).1, h5]
-    have hge : g' = g fun e => if S e then some ((applyOps x ops W).val e) else none := by
-      rw [← hg]; congr 1; funext d
-      split
-      · rename_i hd; obtain ⟨_, _, _, _, h3⟩ := seen d hd; exact h3
-      · rfl
-    rw [applyOps_snoc]
+      obtain ⟨l, r, h3, h4, _⟩ := find_some new x hv; exact ⟨l, r, h3, h4⟩
+    have hap : Op.apply x ⟨path, .write S g⟩ (applyOps x ops W) =
+        { applyOps x ops W with val := fun d => if S d then g' d else (applyOps x ops W).val d } := by
+      unfold Op.apply; dsimp only; rw [← h.reads hS hW, hg]
+    rw [applyOps_snoc, hap]
     refine ⟨fun l r' hr => ?_, fun d hd => ⟨?_, (h2 d hd).2⟩⟩
     · obtain ⟨r, h3, h4⟩ := key l r' hr
       obtain ⟨h5, h6⟩ := h1 l r h3
-      show _ = (if S (dest x l) then (g fun e => if S e then some ((applyOps x ops W).val e) else none) (dest x l)
-        else (applyOps x ops W).val (dest x l)) ∧ _
-      rw [← hge]
+      show _ = (if S (dest x l) then g' (dest x l) else (applyOps x ops W).val (dest x l)) ∧ _
       rcases h4 with ⟨_, rfl⟩ | ⟨h4, rfl⟩
       · exact ⟨by rw [put_spec.2.1, h5], put_kid.trans h6⟩
       · refine ⟨?_, h6⟩
         split
         · rename_i hd
-          obtain ⟨l', r1, h7, h8, _⟩ := seen _ hd
+          obtain ⟨l', r1, h7, h8⟩ := seen _ hd
           obtain ⟨_, h9, _⟩ := h.src _ _ (.inl h7)
           obtain ⟨_, h10, _⟩ := h.src _ _ h3
           cases hW.inj _ _ _ _ h9 h10 h8
@@ -734,7 +758,7 @@ theorem Shape.put (h : Shape x v0 old new ops R A) {path S g} (hS : ∀ d, S d =
     · show (if S d then _ else _) = _
       split
       · rename_i hs
-        obtain ⟨l, r, h3, h4, _⟩ := seen d hs
+        obtain ⟨l, r, h3, h4⟩ := seen d hs
         obtain ⟨_, h5, _⟩ := h.src _ _ (.inl h3)
         exact absurd h4 (hd _ _ h5)
       · exact (h2 d hd).1

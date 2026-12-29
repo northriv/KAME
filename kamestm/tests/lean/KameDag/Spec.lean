@@ -27,6 +27,10 @@ open Classical in
 noncomputable def World.view (w : World n α) (x : Fin n) : Fin n → Option α :=
   fun d => if w.below x d then some (w.val d) else none
 
+/-- The payload and the list of each node in `S`. -/
+def World.reads (w : World n α) (S : Fin n → Bool) : Fin n → Option (α × (Fin n → Bool)) :=
+  fun d => if S d then some (w.val d, w.kid d) else none
+
 /-- The result of one change.  `x` is the root of the transaction. -/
 def Op.apply (x : Fin n) (op : Op n α) (w : World n α) : World n α :=
   let p := dest x op.path
@@ -34,18 +38,28 @@ def Op.apply (x : Fin n) (op : Op n α) (w : World n α) : World n α :=
   | .insert c | .online c => { w with kid := upd w.kid p (upd (w.kid p) c true) }
   | .release c => { w with kid := upd w.kid p (upd (w.kid p) c false) }
   | .swap => w
-  | .write S g => { w with val := fun d => if S d then g (fun e => if S e then some (w.val e) else none) d else w.val d }
+  | .write S g => match g (w.reads S) with
+    | some v => { w with val := fun d => if S d then v d else w.val d }
+    | none => w                                           -- an exception: never at a commit (`Ran`, theorem 77)
 
 /-- The result of the changes, done in order. -/
 def applyOps (x : Fin n) : List (Op n α) → World n α → World n α
   | [], w => w
   | op :: ops, w => applyOps x ops (op.apply x w)
 
+/-- None of the changes, done in order from `w`, ends with an exception because of what the code reads. -/
+def Ran (x : Fin n) : List (Op n α) → World n α → Prop
+  | [], _ => True
+  | op :: ops, w => (∀ S g, op.act = .write S g → (g (w.reads S)).isSome = true) ∧ Ran x ops (op.apply x w)
+
 open Classical in
+/-- The first thing that a `Transaction` on `x` does: writes the values of `f` to all nodes of the subtree. -/
+noncomputable def World.start (w : World n α) (x : Fin n) (f : (Fin n → Option α) → Fin n → α) : World n α :=
+  { w with val := fun d => if w.below x d then f (w.view x) d else w.val d }
+
 /-- The result of one transaction. -/
 noncomputable def World.apply (w : World n α) : Tx n α → World n α
-  | .tree x f ops =>
-      applyOps x ops { w with val := fun d => if w.below x d then f (w.view x) d else w.val d }
+  | .tree x f ops => applyOps x ops (w.start x f)
   | .single x f => { w with val := upd w.val x (f.write (w.val x) (w.val x)) }
 
 /-! ## A whole run -/
