@@ -17,6 +17,7 @@
 #include "graphwidget.h"
 #include "graph.h"
 #include <iomanip>
+#include <cstring>
 #include "graphmathtool.h"
 #include <QToolButton>
 #include "graphmathtoolconnector.h"
@@ -173,17 +174,31 @@ X2DImage::dumpToFileThreaded(std::fstream &stream, const Snapshot &shot, const s
         {
             QImage image;
             if(m_colorbarplot) {
-                const auto &barimage_org = shot[ *m_colorbarplot].image();
-                if(barimage_org && (image_org->bytesPerLine() == barimage_org->bytesPerLine())) {
-                    int blanks = 6, barwidth = 32;
-                    QImage barimage = barimage_org->scaled(image_org->width(), barwidth);
+                const auto barimage_org = shot[ *m_colorbarplot].image();
+                const int blanks = 6, barwidth = 32;
+                QImage barimage;
+                if(barimage_org)
+                    barimage = barimage_org->scaled(image_org->width(), barwidth);
+                //The bar is copied in byte for byte, so it must be of the
+                //image's format.  This tested the line lengths before scaling,
+                //which can agree across formats -- an RGB32 bar half as wide
+                //as a Grayscale16 image -- and the scaled bar, twice the
+                //image's line, then ran past the end of the composed image.
+                if( !barimage.isNull() && (barimage.format() == image_org->format())) {
                     image = QImage(image_org->width(),
                         image_org->height() + blanks + barimage.height(), image_org->format()); //scaled copy to add a colorbar.
-                    //writes original image.
-                    std::copy(image_org->constBits(), image_org->constBits() + image_org->bytesPerLine() * image_org->height(), image.bits());
-                    //writes colorbar pixels.
-                    uchar *bits = image.bits() + image.bytesPerLine() * (image_org->height() + blanks);
-                    std::copy(barimage.bits(), barimage.bits() + barimage.bytesPerLine() * barimage.height(), bits);
+                    image.fill(0); //the blank rows, which held whatever the memory had.
+                    //Line by line, each no longer than both lines: an image
+                    //need not pad its lines as a new one does.
+                    auto copy_lines = [&image](const QImage &src, int first_line) {
+                        if(image.isNull())
+                            return; //out of memory: save() reports it.
+                        const auto len = std::min(image.bytesPerLine(), src.bytesPerLine());
+                        for(int y = 0; y < src.height(); ++y)
+                            std::memcpy(image.scanLine(first_line + y), src.constScanLine(y), len);
+                    };
+                    copy_lines( *image_org, 0);
+                    copy_lines(barimage, image_org->height() + blanks);
                 }
                 else
                     image = image_org->copy();

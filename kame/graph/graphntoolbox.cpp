@@ -194,31 +194,41 @@ XGraphNToolBox::onDumpTouched(const Snapshot &, XTouchableNode *) {
     else {
         gWarnPrint(i18n("Previous dump is still on going. It is deferred."));
     }
-    m_threadDump.reset(new XThread{shared_from_this(),
-        [this](const atomic<bool>&, Snapshot &&shot){
-        XScopedLock<XMutex> filelock(m_filemutex);
-        if( !m_oneFilePerShot && !m_stream.good()) {
-            gErrPrint(i18n("File cannot open."));
-            return;
-        }
-        Transactional::setCurrentPriorityMode(Priority::UI_DEFERRABLE);
+    Snapshot shot_to_dump( *this); //before the lock below: no Snapshot is taken under one.
+    //Two threads touching Dump at once both took the same thread out of
+    //m_threadDump and deleted it twice.  The lock covers the swap alone; the
+    //thread that took the previous dump out joins it, after the lock.
+    unique_ptr<XThread> previous;
+    {
+        XScopedLock<XMutex> lock(m_threadDumpMutex);
+        previous = std::move(m_threadDump);
+        m_threadDump.reset(new XThread{shared_from_this(),
+            [this](const atomic<bool>&, Snapshot &&shot){
+            XScopedLock<XMutex> filelock(m_filemutex);
+            if( !m_oneFilePerShot && !m_stream.good()) {
+                gErrPrint(i18n("File cannot open."));
+                return;
+            }
+            Transactional::setCurrentPriorityMode(Priority::UI_DEFERRABLE);
 
-        try {
-            if(m_oneFilePerShot)
-                dumpOneShot(shot);
-            else
-                dumpToFileThreaded(m_stream, shot, m_ext);
-        }
-        catch (XKameError &e) {
-            // UI_DEFERRABLE can hit the STM starvation timeout under heavy
-            // measurement contention; an uncaught exception in this XThread
-            // would terminate the process.  The dump is simply lost.
-            e.print(i18n("Dump failed: "));
-        }
+            try {
+                if(m_oneFilePerShot)
+                    dumpOneShot(shot);
+                else
+                    dumpToFileThreaded(m_stream, shot, m_ext);
+            }
+            catch (XKameError &e) {
+                // UI_DEFERRABLE can hit the STM starvation timeout under heavy
+                // measurement contention; an uncaught exception in this XThread
+                // would terminate the process.  The dump is simply lost.
+                e.print(i18n("Dump failed: "));
+            }
 
-        if( !m_oneFilePerShot)
-            m_stream.flush();
-    }, Snapshot( *this)});
+            if( !m_oneFilePerShot)
+                m_stream.flush();
+        }, std::move(shot_to_dump)});
+    }
+    previous.reset(); //joins the previous dump, as replacing it always has.
 
     iterate_commit([=](Transaction &tr){
         tr.mark(tr[ *this].onIconChanged(), true);

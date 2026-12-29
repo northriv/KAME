@@ -94,7 +94,11 @@ private:
 
     xqcon_ptr m_conFilename, m_conDump;
 
-    unique_ptr<XThread> m_threadDump;
+    //! Replacing m_threadDump.  Dump is touched from more than one thread --
+    //! the button, an interlock's Dump action, a script -- and onDumpTouched()
+    //! runs on the thread that touched it.
+    XMutex m_threadDumpMutex;
+    unique_ptr<XThread> m_threadDump; //!< under m_threadDumpMutex.
     std::fstream m_stream;
     std::string m_ext;
     bool m_oneFilePerShot = false; //!< under m_filemutex, as are the two above.
