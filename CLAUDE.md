@@ -96,6 +96,14 @@ relinked since `-lucrt` went before Ruby in `kame.pro`. A release thus has a cop
 of `libpython3.x.dll` beside `kame.exe`, so `xpythonsupport.py` must not tell its
 own Python's directories by where that DLL was loaded from.
 
+**Build a Windows release with the oldest Qt it is to run on, and with that
+Qt's own compiler** — Qt 6.10 and llvm-mingw 17.0.6 as of 9.2 — not with the
+newest kit on the machine. `kame.exe` imports `qt_version_tag_6_<minor>` of the
+Qt it was built with, and a newer compiler's libc++ has functions
+(`std::__hash_memory`) that the `libc++.dll` in an older Qt lacks. 9.2's first
+zip, built with Qt 6.12.1 and clang 22, died with 0xC0000139 on Qt 6.10;
+`llvm-objdump -p kame.exe` shows the tag. A newer Qt runs the older build.
+
 Two lines in `kame.bat` had also never executed: `unset PYTHONHOME` (`unset` is
 a Unix builtin, so an inherited `PYTHONHOME` survived into the bundled
 interpreter and anything it spawns) and a `#`-commented `ldd` line (`#` is not a
