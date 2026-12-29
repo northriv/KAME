@@ -1441,9 +1441,13 @@ private:
 // let through.  The other one then finds its parent below its child.
 //
 // The nodes in the tree of the transaction get their numbers by its commitment,
-// all others at once, by a transaction of their own.  This is why such a node must
-// not have the parent below it in the live tree, even if the transaction has
-// released a link between.
+// all others at once, by a transaction of their own.  That stays even if the outer
+// one fails, and the next attempt starts from there.  This is why such a node must
+// not lead back to the parent, or to the node whose number it is raised from, in
+// the live tree with all that this attempt has inserted (leadsBackTo()), even if
+// the transaction has released a link between: each attempt would raise the number
+// that the next one starts from.  Otherwise it comes to an end: theorem 76 in
+// tests/lean.
 //
 // The lists are those the transaction sees.  Its own packets differ from the
 // live ones only where it has changed a list, and every packet from its root to
@@ -1519,15 +1523,27 @@ Node<XN>::leadsTo(const Node &target, uint64_t number, const Transaction<XN> &tr
 }
 template <class XN>
 void
-Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, uint64_t number) {
-    if(this == &parent)
+Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, const Node &above, uint64_t number) {
+    auto below_until_commit = []() {
         throw std::invalid_argument("insert(): this parent is below the node, at least until this transaction is committed.");
+    };
+    if(this == &parent)
+        below_until_commit();
     auto in_tree = [&](bool copy) -> local_shared_ptr<Packet> * {
         return reverseLookup(tr.m_packet, copy, tr.m_serial, false, nullptr);
     };
     auto *found = in_tree(false);
     if( !found) {
-        iterate_commit([&](Transaction<XN> &tr_here) { raiseNumber(tr_here, parent, number); });
+        //A transaction here takes the packets below out of the tree of \a tr, if they are
+        //there as well, so that \a tr fails: not at every attempt, only if needed.
+        local_shared_ptr<Packet> live;
+        if(packetSeenBy(tr, live).m_number > number)
+            return;
+        //Without a release() in this attempt, insert() has already looked.
+        std::unordered_set<const Node *> seen;
+        if(tr.m_has_released && leadsBackTo(above, tr, seen))
+            below_until_commit();
+        iterate_commit([&](Transaction<XN> &tr_here) { raiseNumber(tr_here, parent, above, number); });
         return;
     }
     if(( *found)->m_number > number)
@@ -1535,7 +1551,27 @@ Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, uint64_t number) 
     local_shared_ptr<Packet> packet = *in_tree(true);
     packet->m_number = ++number;
     for(int i = 0; i < packet->size(); ++i)
-        ( *packet->subnodes())[i]->raiseNumber(tr, parent, number);
+        ( *packet->subnodes())[i]->raiseNumber(tr, parent, *this, number);
+}
+template <class XN>
+bool
+Node<XN>::leadsBackTo(const Node &target, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const {
+    if(this == &target)
+        return true;
+    if( !seen.insert(this).second)
+        return false;
+    for(auto &&x: tr.m_inserted) {
+        if((x.parent == m_link) && x.child->leadsBackTo(target, tr, seen))
+            return true;
+    }
+    Snapshot<XN> shot( *this, false); //This node only: nothing is bundled.
+    if(shot.size()) {
+        for(auto &&child: *shot.list()) {
+            if(child->leadsBackTo(target, tr, seen))
+                return true;
+        }
+    }
+    return false;
 }
 
 //=============================================================================
@@ -1570,9 +1606,10 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
             if(var->leadsTo( *this, number, tr, seen))
                 throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
             if(here)
-                var->raiseNumber(tr, *this, number);
+                var->raiseNumber(tr, *this, *this, number);
         }
     }
+    tr.m_inserted.push_back({m_link, var});
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
     //Two slots for the same linkage could never be bundled: a Snapshot would not end.
     if(packet->size() && (std::find(packet->subnodes()->begin(), packet->subnodes()->end(), var) != packet->subnodes()->end()))
@@ -1694,6 +1731,7 @@ template <class XN>
 bool
 Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
     ScopedLookupMemoInvalidate<XN> _memo_guard(tr);
+    tr.m_has_released = true;
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
     if( !packet->size())
         lookupFailure(); //\a var is no child of ours, and an empty list has no subpackets to copy.

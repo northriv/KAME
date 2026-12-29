@@ -35,6 +35,8 @@
 //! (7) Threads side by side, two to four in a ring.
 //! (8) Threads that insert, release, and write at random.
 //! (9) A value that is written while the number of its node is raised.
+//! (10) One thread alone: no transaction makes itself fail for ever, by what raiseNumber() does
+//!     to nodes that are in its tree and also below one that is not.
 //!
 //! After each of them, the number of each child is larger than that of its parent
 //! (Packet::m_number), which excludes a cycle.  White-box (-fno-access-control).
@@ -47,6 +49,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <new>
@@ -628,6 +631,63 @@ static void at_random(int num_threads, int num_nodes, int rounds) {
     printf("(8) %d threads at random, %d nodes: %ld inserted, %ld thrown\n", num_threads, num_nodes, (long)inserted, (long)thrown);
 }
 
+//! Runs once \a ops ("+1>2 -1>2": 2 is inserted into 1, and released) on node 0.
+//! \a order: that in which the nodes are made, hence that of their numbers.
+//! \return Number of attempts, or -1 for std::invalid_argument.
+static int attempts(long variant, const char *order, const char *edges, const char *ops) {
+    Run run{"alone", 0, variant};
+    std::vector<Sp> x(strlen(order));
+    for(const char *p = order; *p; ++p)
+        x[ *p - '0'] = run.node();
+    auto each = [](const char *p, auto &&f) {
+        for(; *p; p += p[4] ? 5 : 4)
+            if( !f( *p == '+', p[1] - '0', p[3] - '0'))
+                return false;
+        return true;
+    };
+    each(edges, [&](bool, int a, int b) {x[a]->insert(x[b]); return true;});
+    int n = 1;
+    try {
+        for(Transaction tr( *x[0]);; ++tr, ++n) {
+            if(each(ops, [&](bool ins, int a, int b) {return ins ? x[a]->insert(tr, x[b]) : x[a]->release(tr, x[b]);}) && tr.commit())
+                break;
+            if(n >= 20) {
+                run.expect("attempts", n, 0);
+                break;
+            }
+        }
+    }
+    catch(std::invalid_argument &) {
+        return -1;
+    }
+    catch(std::exception &e) {
+        fprintf(stderr, "%s ", e.what());
+        run.expect("exception at attempt", n, 0);
+    }
+    return n;
+}
+static void alone() {
+    //4 is below 1, and below 2 and 3, which are not in the tree: a transaction there takes 4 away.
+    int n = attempts(0, "032415", "+0>1 +0>5 +1>4 +2>3 +3>4", "+1>2 +5>1");
+    if(n < 1) {
+        fprintf(stderr, "FAIL alone (variant 0): exception\n");
+        ++s_failures;
+    }
+    //The new parent, or a node above it, is below the node, for the others: each attempt would
+    //raise the number that the next one starts from.
+    const char *back[][3] = {
+        {"012345", "+0>3 +0>4 +0>2 +1>2 +2>3", "-2>3 +3>4 +4>1"}, //1 > 2 > 3, and then 3 > 4 > 1.
+        {"013245", "+0>4 +0>1 +0>2 +4>3", "+3>2 -3>2 -4>3 +2>3"}, //3 > 2 only for a moment.
+    };
+    for(int i = 0; i < 2; ++i) {
+        n = attempts(i + 1, back[i][0], back[i][1], back[i][2]);
+        if(n != -1) {
+            fprintf(stderr, "FAIL alone (variant %x): %d attempts, no exception\n", i + 1, n);
+            ++s_failures;
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     int rounds = (argc > 1) ? atoi(argv[1]) : 2000;
     other_way_round();
@@ -637,6 +697,7 @@ int main(int argc, char **argv) {
     in_one_transaction();
     turned_around();
     ends_otherwise();
+    alone();
     if( !s_failures)
         for(int n = 2; n <= 4; ++n)
             ring(n, rounds);

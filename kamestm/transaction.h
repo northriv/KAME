@@ -140,7 +140,8 @@ public:
     //!     If another transaction is making it so at the same time, one of the two fails at
     //!     commit(), and insert() throws in its next attempt.
     //!     If this node is below \a var only until \a tr is committed, as \a tr has released a
-    //!     link between, \a var has to be below the root of \a tr.
+    //!     link between, \a var has to be below the root of \a tr.  What this attempt has
+    //!     inserted counts as well, released since or not.
     //! \sa release(), releaseAll(), swap().
     bool insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion = false);
     //! Adds a hard link to \a var.
@@ -1544,7 +1545,11 @@ private:
     //! Makes the number of this node larger than \a number, and those of the nodes below follow.
     //! What is not in the tree of \a tr is changed by another transaction, at once.
     //! \param[in] parent Where \a tr inserts.  \throw std::invalid_argument if it is found below.
-    void raiseNumber(Transaction<XN> &tr, const Node &parent, uint64_t number);
+    //! \param above The node whose number is \a number: \a parent, or one below it.
+    void raiseNumber(Transaction<XN> &tr, const Node &parent, const Node &above, uint64_t number);
+    //! \return True if \a target is this node, or is below it by the lists of now and all
+    //! that this attempt has inserted, even if it has released a link between.
+    bool leadsBackTo(const Node &target, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const;
 //	static void fetchSubpackets(std::deque<local_shared_ptr<PacketWrapper> >  &subwrappers,
 //		const local_shared_ptr<Packet> &packet);
     //! Intermediate commit: a new packet with the same contents for the root of \a tr.
@@ -2684,6 +2689,7 @@ public:
     Transaction(Transaction&&x) : Snapshot<XN>(static_cast<Snapshot<XN>&&>(x)),
         m_oldpacket(std::move(x.m_oldpacket)), m_multi_nodal(x.m_multi_nodal),
         m_messages(std::move(x.m_messages)), m_list_changes(std::move(x.m_list_changes)),
+        m_inserted(std::move(x.m_inserted)), m_has_released(x.m_has_released),
         m_oneup(std::move(x.m_oneup)) {
         this->m_tagged_linkages.take(x.m_tagged_linkages);
         this->m_registered_privileged = (bool)x.m_registered_privileged;
@@ -2832,6 +2838,8 @@ private:
         // every ++tr, losing adaptive jitter benefit.
         m_messages.clear();
         m_list_changes.clear();
+        m_inserted.clear();
+        m_has_released = false;
         // m_oneup is still held from ctor; nested-safe AcquireOneCount
         // means we must not re-acquire on every retry.
         this->m_packet->node().snapshot( *this, m_multi_nodal);
@@ -2859,6 +2867,13 @@ private:
         local_shared_ptr<typename Node<XN>::Packet> packet;
     };
     fast_vector<ListChange, 2> m_list_changes;
+    //! All that this attempt has inserted, released since or not.  \sa Node::leadsBackTo().
+    struct Inserted {
+        LinkagePtr parent;
+        shared_ptr<XN> child;
+    };
+    fast_vector<Inserted, 2> m_inserted;
+    bool m_has_released = false;
     bool hasInsertedOnline(const Node<XN> &parent, const Node<XN> &child) const {
         for(auto &&x: m_list_changes) {
             if( !x.packet && (x.parent == parent.m_link) && (x.child == child.m_link))
