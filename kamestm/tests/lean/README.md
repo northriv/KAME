@@ -345,7 +345,7 @@ Not covered:
 
 - transactions, or a `Snapshot` of more than one node, that the program itself runs inside its closure.  Those can be anything.
 - a try that inserts a node online, releases a child of that, inserts the same child there again online, and then inserts
-  something below that child.  `Reads` does not say what the packet of the child shows in this case.
+  something below that child.  `Reads` does not say what the packet of the child shows in this case.  Safety includes it.
 - code that catches an exception of `insert()` and goes on with the same try.  Safety includes it (78 and 79), 80 and 81 do not:
   - `Raises` has no place for a transaction inside that commits in the course of an `insert()` that then throws, nor for one that
     commits after a `tried`, that is, for a later `insert()` of the same try.  Both happen.
@@ -385,7 +385,7 @@ Taken for granted.  If one of these fails, the theorems do not apply:
 - No two attempts have the same serial.  [Limits](../../README.md#limits) says when that goes wrong.
 - A transaction that has committed is not run again, nor written to.
 - A `Transaction` that has begun to write is not copied into a `Snapshot` by value.  The two would share the
-  copies that it goes on writing to.  Nothing in KAME does so.
+  copies that it goes on writing to ([Limits](../../README.md#limits)).  Nothing in KAME does so.
 - For theorem 12, the rule `Yields`.  It was not proved for the C++, but tried with KAME c18e9dd35:
   - With the tag of an old transaction on a node, and 2 or 4 threads that keep starting new ones, there was at
     most one write to that node later than 0.02 s after the tag, in 80 runs of 0.1 s.  A tag could be lost in a
@@ -583,6 +583,10 @@ Another 1.2 million went on after an exception of `insert()`, half of the time w
 
 Of 9.6 million that always went on in the same way after an exception, with 7c1caa38e, on one thread and 6 nodes, 2.1 million
 were committed after one.  All ended, and all left the numbers in order.
+
+Of 1.9 million that began with the other case left out of 80 and 81 (a node inserted online, a child of it released and inserted
+there again online, and something inserted below that child), on one thread and 6 nodes, 170,000 were committed, the others
+threw, and all ended.
 
 For 80, the hypotheses were held beside the C++ by checks put into `raiseNumber()`: which node is raised from which and by how
 much, that a transaction inside changes something if and only if the number was too small, and that everything below its root

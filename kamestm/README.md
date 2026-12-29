@@ -431,7 +431,8 @@ For progress also:
    negotiation for finite cases (Layer 2, below).  In 9.2 beta itself, another
    thread that comes in at exactly the wrong moment every time can prevent it; this
    was seen only in a test made for it.  Later versions have a rule against that
-   (`KAME_STM_CLAIM_ALL_RETRIES`).
+   (`KAME_STM_CLAIM_ALL_RETRIES`).  That the same goes for the transactions that
+   `insert()` runs inside another one was checked by reading only.
 5. **Threads keep running.**  No lock is held during a transaction, but one of
    priority `NORMAL` or `HIGHEST` that has claimed privilege on a node keeps it until
    it ends.  If its thread is stopped for good, others that need that node wait
@@ -442,23 +443,24 @@ For progress also:
 7. The transaction's own code comes to an end, with all that runs inside it, and takes
    no nested `Snapshot` of the kind the Caution further up warns of.  The models have no
    transactions inside others, but for those that `insert()` runs; that other ones go on
-   too was tested, not proved.
+   too was tested, not proved.  Nor have they a nested `Snapshot` of more than one node.
 8. **What a try does depends only on what it sees in the tree**: the values, and which
    nodes are below which, in its `Snapshot` and in the nodes that it inserts online.  The
    code may look there first, and then choose what to write, to insert and to release.
    If it also chooses by something else (the time, a random number), safety holds, but
    progress is not proved, as the tries could differ for ever.  `insert()` itself looks
    at more, the numbers that keep cycles out, and may raise some of them in a
-   transaction of its own.  That is part of the theorem.  **Not part of it is code that
-   catches an exception of `insert()` and goes on with the same try.**  That `insert()`
-   may have raised some of the numbers before it threw, and where only a link that the
-   same try has released leads back, it depends on them whether it throws at all.
-   - If the code then inserts something else instead, it can fail for ever, even on one
-     thread.
-   - If it goes on in the same way in either case, all random transactions have ended,
-     but this is not proved.
-
-   Safety holds in both cases.
+   transaction of its own.  That is part of the theorem.
+9. **Two kinds of code are left out of the theorem on progress.**  Safety holds for them.
+   - Code that catches an exception of `insert()` and goes on with the same try.  That
+     `insert()` may have raised some of the numbers before it threw, and where only a link
+     that the same try has released leads back, it depends on them whether it throws at
+     all.  If the code then inserts something else instead, it can fail for ever, even on
+     one thread.  If it goes on in the same way in either case, all random transactions
+     have ended, but this is not proved.
+   - A try that inserts a node online, releases a child of that node, inserts the same
+     child there again online, and then inserts something below that child.  Here too, all
+     random transactions have ended, but this is not proved.
 
 There is no bound on the time or the number of retries.
 
@@ -534,7 +536,7 @@ does what the C++ does was checked by reading, and with random transactions.
 * The exception may be caught inside the closure.  The transaction then goes on
   without that insertion, and can be committed (from 7c1caa38e on; before, the numbers
   could be out of order after that, and a cycle could pass).  That such a transaction
-  ends is not proved: see condition 8 [above](#what-is-guaranteed-from-92-beta-on).
+  ends is not proved: see condition 9 [above](#what-is-guaranteed-from-92-beta-on).
 
 **A projected `Snapshot` can list a shared child whose value is on another branch.**
 With `Snapshot part(parent, whole)`, `part.isUpperOf(child)` can be true even when
@@ -549,6 +551,11 @@ the projected snapshot for `tr`, where `tr[child]` can throw `NodeNotFoundError`
 after `tr.commit()` returned true: the payload is the live one by then.  Start
 another `Transaction`; one made from the `Snapshot` that `iterate_commit()`
 returned is fine.
+
+**A `Snapshot` made from a `Transaction` that has begun to write is not a fixed one.**
+`Snapshot s(tr)` shares the copies that `tr` has made, and `tr` goes on writing to them
+in place, so that `s` changes with it.  Make it before the first write, or use the one
+that `iterate_commit()` returns.
 
 ## Dependencies
 
