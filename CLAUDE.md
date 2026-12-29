@@ -104,6 +104,11 @@ Qt it was built with, and a newer compiler's libc++ has functions
 zip, built with Qt 6.12.1 and clang 22, died with 0xC0000139 on Qt 6.10;
 `llvm-objdump -p kame.exe` shows the tag. A newer Qt runs the older build.
 
+**Before a release, run `tools/release_check/`** (its README has the steps) on
+what will be handed out: `check_windows_zip.py <zip>` on Windows, `kame_check.py`
+inside KAME on macOS and Linux. A launcher added to `tools/`, a deployed script
+and a module are taken from the sources by it; nothing has to be listed twice.
+
 Two lines in `kame.bat` had also never executed: `unset PYTHONHOME` (`unset` is
 a Unix builtin, so an inherited `PYTHONHOME` survived into the bundled
 interpreter and anything it spawns) and a `#`-commented `ldd` line (`#` is not a
