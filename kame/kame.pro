@@ -559,6 +559,14 @@ win32-*g++ {
         INCLUDEPATH += $${RUBYH}
         INCLUDEPATH += $${RUBYH}/x64-mingw32
         INCLUDEPATH += $${RUBYH}/x64-mingw-ucrt
+        #The CRT and kernel32 go BEFORE Ruby.  Ruby's DLL also exports fclose,
+        #write, getenv, strerror, Sleep... (its rb_w32_* wrappers), and the first
+        #library that has a name wins.  With MINGW64's Ruby, which lives on
+        #msvcrt.dll, every std::fstream of kame.exe was opened by the UCRT and
+        #closed by msvcrt's fclose(): the file stayed open, and once its
+        #descriptor had bit 3 set (9, 10, 11, 13...) KAME died in RtlFreeHeap
+        #<- msvcrt!fclose <- XGraphNToolBox::onFilenameChanged().
+        LIBS += -lucrt -lkernel32
         #libx64-msvcrt-ruby*.dll.a (MINGW64) or libx64-ucrt-ruby*.dll.a (UCRT64)
         LIBS += $$files($${MSYS2_PREFIX}/lib/libx64-*-ruby*[0-9].dll.a)
         message("using ruby from msys2.")
