@@ -239,7 +239,7 @@ set(kamestm_test_names
 # test.
 if(NOT WIN32)
     list(APPEND kamestm_test_names transaction_insert_release_test
-        transaction_claim_all_test)
+        transaction_insert_cycle_test transaction_claim_all_test)
 endif()
 
 if(NOT KAMESTM_HAVE_LOCKFREE_64)
@@ -445,6 +445,13 @@ add_test(NAME transaction_listener_test COMMAND transaction_listener_test)
 if(TARGET transaction_insert_release_test)
     add_test(NAME transaction_insert_release_test COMMAND transaction_insert_release_test)
     target_compile_options(transaction_insert_release_test PRIVATE -fno-access-control)
+endif()
+
+# insert() by several transactions that would make a cycle together: one is thrown
+# out, the others are committed.  White-box: it looks at the numbers of the nodes.
+if(TARGET transaction_insert_cycle_test)
+    add_test(NAME transaction_insert_cycle_test COMMAND transaction_insert_cycle_test)
+    target_compile_options(transaction_insert_cycle_test PRIVATE -fno-access-control)
 endif()
 
 # A transaction into which another thread cuts each time ends: after many

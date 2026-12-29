@@ -137,6 +137,10 @@ public:
     //! \throw std::invalid_argument if \a var is already in the list of this node, or if
     //!     this node is \a var itself or below it: the tree must not have a cycle.
     //!     Being a child of another node as well is fine.
+    //!     If another transaction is making it so at the same time, one of the two fails at
+    //!     commit(), and insert() throws in its next attempt.
+    //!     If this node is below \a var only until \a tr is committed, as \a tr has released a
+    //!     link between, \a var has to be below the root of \a tr.
     //! \sa release(), releaseAll(), swap().
     bool insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion = false);
     //! Adds a hard link to \a var.
@@ -271,7 +275,7 @@ private:
     //! "missing" indicates that the package lacks any Packet for subnodes, or
     //! any content may be out-of-date.\n
     struct DECLSPEC_KAME Packet : public atomic_countable {
-        Packet() noexcept : m_missing(false) {}
+        Packet() noexcept : m_missing(false), m_number(0) {}
         int size() const noexcept {return subpackets() ? subpackets()->size() : 0;}
         local_shared_ptr<Payload> &payload() noexcept { return m_payload;}
         const local_shared_ptr<Payload> &payload() const noexcept { return m_payload;}
@@ -318,7 +322,12 @@ private:
 
         local_shared_ptr<Payload> m_payload;
         local_shared_ptr<PacketList> m_subpackets;
-        bool m_missing;
+        uint64_t m_missing : 1;
+        //! Larger than that of each parent, so that there is no cycle.  It never
+        //! decreases.  At first the time when the node was made, or one more than
+        //! that of the node before by the same thread: children are usually younger
+        //! than their parents.  \sa Node::raiseNumber().
+        uint64_t m_number : 63;
     };
 
     struct DECLSPEC_KAME NegotiationCounter {
@@ -1518,16 +1527,24 @@ private:
     inline local_shared_ptr<Packet> *forwardLookup(local_shared_ptr<Packet> &superpacket,
         bool copy_branch, int64_t tr_serial, bool set_missing,
         local_shared_ptr<Packet> *upperpacket, int *index) const;
-    //! \return True if \a target is this node or below it, in the lists that the transaction of \a trpacket sees.
+    //! \return True if \a target is this node or below it, in the lists that \a tr sees.
+    //! Below a node whose number is larger than \a number, that of \a target, it can not be.
     //! \param[in,out] seen The nodes whose lists have been looked through.  Each is once only:
     //! with several parents per node, the ways down to it can be too many to follow.
     //! \sa insert().
-    bool leadsTo(const Node &target, const Packet &trpacket, std::unordered_set<const Node *> &seen) const;
+    bool leadsTo(const Node &target, uint64_t number, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const;
     //! Same, for the nodes in the list of \a packet.
-    static bool leadsTo(const Packet &packet, const Node &target, const Packet &trpacket,
+    static bool leadsTo(const Packet &packet, const Node &target, uint64_t number, const Transaction<XN> &tr,
         std::unordered_set<const Node *> &seen);
     //! finds the packet of this node, if the transaction of \a packet may have changed its list.
     const Packet *changedPacket(const Packet &packet) const noexcept;
+    //! The packet of this node, for its list and its number, as \a tr sees it.
+    //! \param[out] live holds it if it is not in \a tr.
+    const Packet &packetSeenBy(const Transaction<XN> &tr, local_shared_ptr<Packet> &live) const;
+    //! Makes the number of this node larger than \a number, and those of the nodes below follow.
+    //! What is not in the tree of \a tr is changed by another transaction, at once.
+    //! \param[in] parent Where \a tr inserts.  \throw std::invalid_argument if it is found below.
+    void raiseNumber(Transaction<XN> &tr, const Node &parent, uint64_t number);
 //	static void fetchSubpackets(std::deque<local_shared_ptr<PacketWrapper> >  &subwrappers,
 //		const local_shared_ptr<Packet> &packet);
     //! Intermediate commit: a new packet with the same contents for the root of \a tr.
@@ -2666,7 +2683,7 @@ public:
     //! Takes over the tags and the privilege too, which the move of the Snapshot leaves.
     Transaction(Transaction&&x) : Snapshot<XN>(static_cast<Snapshot<XN>&&>(x)),
         m_oldpacket(std::move(x.m_oldpacket)), m_multi_nodal(x.m_multi_nodal),
-        m_messages(std::move(x.m_messages)), m_inserted_online(std::move(x.m_inserted_online)),
+        m_messages(std::move(x.m_messages)), m_list_changes(std::move(x.m_list_changes)),
         m_oneup(std::move(x.m_oneup)) {
         this->m_tagged_linkages.take(x.m_tagged_linkages);
         this->m_registered_privileged = (bool)x.m_registered_privileged;
@@ -2814,7 +2831,7 @@ private:
         // (same linkages, same contenders). Clearing would reset C=1 on
         // every ++tr, losing adaptive jitter benefit.
         m_messages.clear();
-        m_inserted_online.clear();
+        m_list_changes.clear();
         // m_oneup is still held from ctor; nested-safe AcquireOneCount
         // means we must not re-acquire on every retry.
         this->m_packet->node().snapshot( *this, m_multi_nodal);
@@ -2830,16 +2847,21 @@ private:
     // Transaction-specific members below.
     using MessageList = fast_vector<shared_ptr<Message_<Snapshot<XN>>>, 16>;
     MessageList m_messages;
-    //! What this attempt has inserted with \a online_after_insertion: (parent, child).
+    //! What this attempt has inserted with \a online_after_insertion (packet = null),
+    //! or has released along with its packet.
     //! release() and a second insert() rely on it. The serial of the child's wrapper
     //! does not tell it: bundle() stamps it also on a wrapper that the release() of
     //! another transaction has left there.
     //! Linkages, not nodes, so that no other node can have the same address.
     using LinkagePtr = local_shared_ptr<typename Node<XN>::Linkage>;
-    fast_vector<std::pair<LinkagePtr, LinkagePtr>, 2> m_inserted_online;
+    struct ListChange {
+        LinkagePtr parent, child;
+        local_shared_ptr<typename Node<XN>::Packet> packet;
+    };
+    fast_vector<ListChange, 2> m_list_changes;
     bool hasInsertedOnline(const Node<XN> &parent, const Node<XN> &child) const {
-        for(auto &&x: m_inserted_online) {
-            if((x.first == parent.m_link) && (x.second == child.m_link))
+        for(auto &&x: m_list_changes) {
+            if( !x.packet && (x.parent == parent.m_link) && (x.child == child.m_link))
                 return true;
         }
         return false;

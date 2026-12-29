@@ -492,10 +492,26 @@ the ids start again from 1, and then
 Nothing detects this.  It has been seen only in a program written to show it.
 
 **No cycles.**  A node may have several parents, but must not be below itself.
-`insert()` throws `std::invalid_argument` if it would be.  One case gets past
-it: two transactions that insert two nodes into each other at the same time.
-Neither sees the other, and both may commit.  A `Snapshot` of such a cycle
-overflows the stack.
+`insert()` throws `std::invalid_argument` if it would be.
+
+Several transactions may be about to make a cycle together, such as one that
+inserts B into A, and another that inserts A into B.  `insert()` may return true
+in each of them, as none sees what the others have not committed.  But not all
+can be committed: `commit()` fails for one of them, and `insert()` throws when
+that one tries again.  From `iterate_commit()` and the like the exception comes
+out, and that transaction has changed nothing.  Up to 9.2 beta all of them could be
+committed, without any error, and a `Snapshot` of the cycle overflowed the stack.
+
+* Usually this costs one comparison.  Each node has a number, at first the time
+  when it was made, and a child has a larger one than its parent.  A node that is
+  older than its new parent is given a new number, and so are the nodes below it
+  as far as needed.  Transactions on them that are under way fail and start
+  again, even if there would be no cycle.
+* To turn a parent and its child around, release the child in one transaction,
+  and insert the other way round in the next.  Both in one may throw: a node
+  that the transaction has released may be out of its reach until the commit
+  (`NodeNotFoundError`), and if the node to insert is not below the root of the
+  transaction, the old link still counts (`std::invalid_argument`).
 
 **Part of a `Snapshot` may lack a shared child.**  `Snapshot(node, shot)`, and
 `Transaction::newTransactionUsingSnapshotFor(supernode)`, which uses it, give the
@@ -625,6 +641,7 @@ deterministically through the public API:
 | `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
 | `transaction_listener_test` | a `FLAG_AVOID_DUP` listener ends with the newest of the events that wait for it, in whatever order the threads talk, and hears of the next one after a registration that ran out of memory |
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
+| `transaction_insert_cycle_test` | `insert()` by several transactions that would make a cycle together, on several threads, or nested or side by side on one: one is thrown out, and the others are committed. Also a node that is moved while a leaf is inserted below it, one transaction that inserts and releases several nodes, and threads that do so at random. The other thread cuts in at every allocation in turn, as above (not built on Windows) |
 | `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
 | `transaction_nested_test` | white-box: a transaction inside the closure of another one has the start time and the priority of that, and each clears its own tags; threads that nest the same nodes in opposite orders, or in random ones, all go on, and no update is lost |

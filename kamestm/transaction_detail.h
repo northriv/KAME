@@ -479,6 +479,7 @@ namespace detail {
     //! `ProcessCounter::id()`.
     struct TlsSerial {
         int64_t v;
+        uint64_t last_number = 0; //!< Packet::m_number of the node that this thread made last.
         TlsSerial() noexcept
             : v(static_cast<int64_t>(ProcessCounter::id())) {}
     };
