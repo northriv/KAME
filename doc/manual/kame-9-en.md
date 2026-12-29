@@ -249,7 +249,7 @@ udev configuration is required for serial ports and linux-gpib.
 
 For x86 64-bit
 
-Install Qt 6.10 or later (including the llvm-mingw64 configuration), with Qt 5 Compatibility Support. If launching from kame.bat, also install the MinGW 64-bit configuration. https://www.qt.io/
+Install Qt 6.10 or later (including the llvm-mingw64 configuration). https://www.qt.io/
 
 Several Qt versions may coexist: the launcher takes the highest one it finds and caches the choice in qtdir.txt. To pin a different one, put the full path of that kit's Qt6Core.dll in qtdir.txt. If your Qt is somewhere unusual, set QTROOT to the folder holding the version directories (e.g. `set QTROOT=D:\Qt`), which also skips the search entirely.
 
@@ -261,9 +261,9 @@ Extract kame-win32-llvm64\*\*\*.zip and launch from kame.bat. Note: numpy and dr
 
 When using Thamway USB devices, copy fx2fw.bix, slow_dat.bin, and fullspec_dat.bin into the execution folder. You need to install Cypress's cyusb3.sys. Alternatively, zadig + libusbK may also work.
 
-To use Python installed via MSYS2 instead of the bundled one, verify the same version is used and launch from kame-msyspython.bat.
+To use Python installed via MSYS2 instead of the bundled one, launch from kame-msyspython.bat. It looks for the MSYS2 environment with the Python that kame.exe was built with, and says so if there is none.
 
-If using Jupyter etc., install as needed via MSYS2 etc.: pacman -S mingw-w64-x86_64-python-qtconsole pacman -S mingw-w64-x86_64-python-jupyter_notebook pacman -S mingw-w64-x86_64-python-scipy
+If using Jupyter etc., install as needed via MSYS2 etc.: pacman -S mingw-w64-ucrt-x86_64-python-qtconsole pacman -S mingw-w64-ucrt-x86_64-python-jupyter_notebook pacman -S mingw-w64-ucrt-x86_64-python-scipy
 
 For 32-bit (obsolete)
 
@@ -299,27 +299,29 @@ Then install the following.
 
 pacman -S make
 
-pacman -S mingw-w64-x86_64-zlib
+pacman -S mingw-w64-ucrt-x86_64-zlib
 
-pacman -S mingw-w64-x86_64-fftw
+pacman -S mingw-w64-ucrt-x86_64-fftw
 
-pacman -S mingw-w64-x86_64-gsl
+pacman -S mingw-w64-ucrt-x86_64-gsl
 
-pacman -S mingw-w64-x86_64-eigen3
+pacman -S mingw-w64-ucrt-x86_64-eigen3
 
-pacman -S mingw-w64-x86_64-pybind11
+pacman -S mingw-w64-ucrt-x86_64-pybind11
 
-pacman -S mingw-w64-x86_64-libusb
+pacman -S mingw-w64-ucrt-x86_64-libusb
 
-pacman -S mingw-w64-x86_64-python-numpy
+pacman -S mingw-w64-ucrt-x86_64-python-numpy
 
-pacman -S mingw-w64-x86_64-ruby
+pacman -S mingw-w64-ucrt-x86_64-ruby
 
-If Qt5 is installed (e.g., because of Jupyter-qtconsole), uninstall it before building (or -S after building): pacman -Rdd mingw-w64-x86_64-qt5-base
+If Qt5 is installed (e.g., because of Jupyter-qtconsole), uninstall it before building (or -S after building): pacman -Rdd mingw-w64-ucrt-x86_64-qt5-base
+
+These are packages of MSYS2's UCRT64. MSYS2 has deprecated MINGW64 (mingw-w64-x86_64-\*) and dropped most of them from it; a C:\msys64\mingw64 that was set up earlier with all of them is still used if ucrt64 has not. Clean a build folder of 9.1 or before, then build; kame.exe is not linked again by itself.
 
 Open kame.pro in Qt Creator and build with the llvm-mingw64 configuration. When cloning from git, set autoCRLF=false (turn off automatic line endings); otherwise errors related to line endings will occur in .py files etc.
 
-Run or start debugging from Qt Creator. In Projects \> Run settings, uncheck “Add build library search path to PATH”. To use pdb etc., run in Terminal. Also set the environment variable PYTHONHOME=c:\msys64\mingw64 etc. Set the PATH like: C:\msys64\usr\bin;C:\msys64\mingw64\bin;C:\msys64\mingw64\lib:%PATH%. If not setting PATH, copy zlib.dll, libgsl-28.dll, libgslcblas-0.dll, libfftw3-3.dll, libpython-3.12.dll, libgmp-10.dll, libusb-1.0.dll, and x86-msvc\*-ruby\*.dll from C:\msys64\mingw64\bin to the folder containing the executable (usually build/build-kame-\*\*\*-Debug/Release).
+Run or start debugging from Qt Creator. In Projects \> Run settings, uncheck “Add build library search path to PATH”. To use pdb etc., run in Terminal. Also set the environment variable PYTHONHOME=c:\msys64\ucrt64 etc. Set the PATH like: C:\Qt\6.x.x\llvm-mingw_64\bin;C:\msys64\ucrt64\bin;C:\msys64\ucrt64\lib;C:\msys64\usr\bin;%PATH%, with Qt's own bin first, because MSYS2 may have another Qt 6. If not setting PATH, run C:\msys64\ucrt64\bin\python.exe tools\deploy_runtime.py \<folder\>, which copies the DLLs and the Python library that kame.bat needs to the folder containing the executable (usually build/build-kame-\*\*\*-Debug/Release).
 
 If launching from kame-msyspython.bat, environment variable settings are not required.
 
@@ -1558,7 +1560,7 @@ Instruct the assistant in natural language:
    the recommended way to keep these packages away from your system Python.
 
    **On Windows it is the only way.** None of the interpreters KAME can
-   otherwise reach will do: the bundled `resources\python3.12` has no `pip`,
+   otherwise reach will do: the bundled `resources\python3.x` has no `pip`,
    MSYS2's Python is externally managed with no `pip` module (and `mcp` is not
    in `pacman`), and `python3` on `PATH` is usually the Microsoft Store stub.
    Make the venv from a real CPython ≥ 3.10 — [`uv`](https://docs.astral.sh/uv/)

@@ -1,3 +1,68 @@
+* Tue Dec 29 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
+- Release 9.2.
+- Windows: kame.exe closed its files with Ruby's fclose().  Ruby's DLL
+  exports its wrappers under the C names (fclose, write, getenv, Sleep...),
+  and kame.pro linked it ahead of the CRT.  MINGW64's Ruby lives on msvcrt.dll
+  and the rest of KAME on the UCRT, so a std::fstream was opened by one CRT and
+  closed by the other: the file stayed open, or, depending on the number of its
+  descriptor, KAME crashed in RtlFreeHeap, as reported on changing a graph's
+  FileName.  Any stream closed in kame.exe was exposed, a saved .kam and the
+  text recorder among them.  The CRT comes first now.  A build tree does
+  not relink for this alone: clean it first.
+- Graph: Dump touched from two threads at once (button, interlock, script)
+  deleted the same dump thread twice.
+- Graph: a colour bar of another pixel format than the image overran the
+  dumped image.  No driver of today has such a bar.
+- Windows: builds against MSYS2's UCRT64.  MSYS2 deprecated MINGW64 in March
+  and has dropped gsl, fftw, eigen3, pybind11, libusb and numpy from it.  A
+  MINGW64 that has them all is used if UCRT64 has not; qmake MSYS2_PREFIX=...
+  overrides.
+- Windows: kame-msyspython.bat did not start KAME where MSYS2 had a Qt 6 of its
+  own (0xC0000139): MSYS2's bin was searched before Qt's.  And it takes the
+  MSYS2 environment, and the Python in it, that kame.exe was linked against
+  (new kame-msysenv.bat).
+- Windows: mkzip.bat takes the launchers from tools\, not the copies that lay
+  in the build directory, which were older than the tag in 9.1's zip.  It stops
+  at a missing file, another Python, or a kame.exe that still has Ruby's
+  fclose().
+- Windows: the Python bundled for kame.bat is that of the build.  It was copied
+  by hand, and kame.bat named python3.12, while a build against UCRT64 links
+  Python 3.14.  tools/deploy_runtime.py, called by mkzip.bat, collects the
+  library and every MSYS2 DLL that KAME and the library need, by the version in
+  kame.exe's import table.  Qt's mingw_64 kit is not needed for kame.bat then.
+- Windows: KAME started only once from its launchers.  The Qt path cached in
+  qtdir.txt ended in a space, and from the second launch on the Qt DLLs were
+  not found (0xC0000135).
+- Windows: Jupyter was disabled in KAME ("initialization of speedups did not
+  return an extension module") where Qt's llvm-mingw brings a libpython3.dll of
+  another Python.  Such a directory is no longer searched for DLLs.
+- Two KAMEs at once: ~/.kame.lock decides which one owns the session journal,
+  kame.log and the MCP connection files.  The second one asks, and leaves them
+  alone in lock mode; before, it took or deleted those of the first.
+- AutoLCTuner: a Newton step is watched while the STMs turn, and stopped once
+  the best place has gone by.  One step of 2886 deg. had run straight through
+  the tuning frequency.  Tried on synthetic traces only.
+- Python: createByTypename() and XNode.insert(tr, child) release the GIL.  The
+  former aborted KAME in a negotiation while a driver thread waited for the
+  GIL.  Creators of Python classes are copied without touching the class.
+- Python: `%matplotlib inline`, which the MCP server runs on every connection,
+  switched KAME's GUI loop off, and Open Measurement stayed at "starting".
+- Pydantic AI: tools to list, read and write files in the notebook's folder,
+  not those with keys nor hidden ones; the chat's Effort menu reaches a local
+  model; the tool calls of one step go back as one response, so that a local
+  server's prompt cache holds; the client follows the KAME that runs.
+- XPointerItemNode: releasing the item it points to, or a failed commit, could
+  repeat for ever when others wrote to it at the same time.
+- kamestm: no lost update, consistent Snapshots and an end for every
+  transaction, proved in Lean 4 for models of the code (kamestm/README.md has
+  the conditions).  Fixed on the way: insert() and release() that lost an
+  update beside a commit, left a cycle, or never ended; two transactions begun
+  in the same microsecond that kept each other from ending; nested ones in
+  opposite orders that stopped for good.  insert() throws
+  std::invalid_argument for a node already in the list or one that would make
+  a cycle.  None was seen with a tree of fixed shape and single parents.
+- modules: montecarlo removed; equipoise has it now.
+
 * Mon Dec 28 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - kamepoolalloc (after v1.4.2): two more defects fixed, both in v1.4.2 and
   before.  KAME itself calls none of the three functions.

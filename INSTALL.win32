@@ -1,7 +1,7 @@
 KAME instllation notes on Windows systems.
 (x86 64 bit)
-Qt >6.10 with llvm-mingw64 build (and also mingw64 build if kame.bat is used) is necessary. Launch kame via kame.bat (PATH environment should point to QT DLLs). 
-Use kame-msyspython.bat, instead, to use user-side python under C:¥msys64¥mingw64 including numpy, etc..
+Qt >6.10 with llvm-mingw64 build is necessary. Launch kame via kame.bat (PATH environment should point to QT DLLs).
+Use kame-msyspython.bat, instead, to use user-side python under C:¥msys64¥ucrt64 including numpy, etc..
 
 To build kame:
 
@@ -11,27 +11,33 @@ Before building kame, perform the following:
 Prepare msys2 on c:\msys64 and be up-to-date (pacman -Syuu).
 install the following:
 pacman -S make
-pacman -S mingw-w64-x86_64-zlib
-pacman -S mingw-w64-x86_64-fftw
-pacman -S mingw-w64-x86_64-gsl
-pacman -S mingw-w64-x86_64-eigen3
-pacman -S mingw-w64-x86_64-pybind11
-pacman -S mingw-w64-x86_64-libusb
-pacman -S mingw-w64-x86_64-python-numpy
-pacman -S mingw-w64-x86_64-ruby
+pacman -S mingw-w64-ucrt-x86_64-zlib
+pacman -S mingw-w64-ucrt-x86_64-fftw
+pacman -S mingw-w64-ucrt-x86_64-gsl
+pacman -S mingw-w64-ucrt-x86_64-eigen3
+pacman -S mingw-w64-ucrt-x86_64-pybind11
+pacman -S mingw-w64-ucrt-x86_64-libusb
+pacman -S mingw-w64-ucrt-x86_64-python-numpy
+pacman -S mingw-w64-ucrt-x86_64-ruby
+(MSYS2 has deprecated MINGW64, mingw-w64-x86_64-*, and dropped most of these from it.
+A C:\msys64\mingw64 set up earlier with all of them is still used if ucrt64 has not.
+Clean a build tree of 9.1 or before, then build: kame.exe is not relinked by itself.)
 
 National Instruments 488.2 or DAQmx drivers are optionally required.
 
 Before executing kame,
 
-To launch using kame.bat, copy libfttw3-3.dll, libgsl.dll, libgslcblas-0.dll, zlib1.dll, libgmp-10.dll, libusb-1.0.dll, x64-msvcrt-ruby3**.dll (would be found in C:\msys64\mingw64\bin), beside the kame executable.
+To launch using kame.bat, put the Python library and the MSYS2 DLLs beside the kame executable:
+	C:\msys64\ucrt64\bin\python.exe tools\deploy_runtime.py <build dir>
+tools\mkzip.bat, run in the build directory, does so for the release it collects in ..\kame-win32.
 
 Copy kame/script/rubylineshell.rb and kame/script/pythonlineshell.py to ./Resources
 
 Use kame-msyspython.bat or kame.bat, or,
 To launch KAME from Qt creator, add the following in the projects->environment pane.
-	PATH=C:\msys64\usr\bin;C:\msys64\mingw64\bin;C:\msys64\mingw64\lib
-	PYTHONHOME=C:\msys64\mingw64
+	PATH=C:\Qt\6.x.x\llvm-mingw_64\bin;C:\msys64\ucrt64\bin;C:\msys64\ucrt64\lib;C:\msys64\usr\bin
+	PYTHONHOME=C:\msys64\ucrt64
+(Qt's bin first: MSYS2 may have a Qt 6 of its own, which kame.exe cannot run with.)
 
 (32 bit: obsolete)
 Qt 5.7 with mignw32 build is necessary. Launch kame via kame.bat (PATH environment should point to QT DLLs). 

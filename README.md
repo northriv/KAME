@@ -2,7 +2,7 @@
 
 [![License: GPL v2+](https://img.shields.io/badge/License-GPL%20v2%2B-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
 [![GitHub](https://img.shields.io/badge/GitHub-northriv%2FKAME-181717?logo=github)](https://github.com/northriv/KAME)
-[![Version](https://img.shields.io/badge/version-9.1-green)]()
+[![Version](https://img.shields.io/badge/version-9.2-green)]()
 [![arXiv](https://img.shields.io/badge/arXiv-2608.12024-b31b1b.svg)](https://arxiv.org/abs/2608.12024)
 
 KAME is an open-source, multi-threaded program for automated physical property measurements,
@@ -74,58 +74,60 @@ Builds before 8.6.1 carry the double-allocation defect described under 8.6.1 in 
 
 ---
 
-## What's New in 9.1
+## What's New in 9.2
 
-- **USB and built-in webcams, on every platform.** One driver, *USB/Built-in
-  Video Camera (Webcam)*, over AVFoundation on macOS, Media Foundation on
-  Windows (nothing to install) and Qt Multimedia on Linux. It records 8-bit
-  luminance as a monitor of a sample or a cryostat window, with ROI cropping,
-  a frame rate below the camera's own, and single shots. Images now show on
-  Windows at all: drawing one crashed KAME there.
-- **Interlocks.** *Scalar Interlock* brings instruments to a safe state —
-  motors stopped; lasers, RF, outputs and valves off — and latches, when a
-  reading (a driver's, a calibrated entry, a math tool's) crosses a threshold
-  for a number of consecutive samples, goes NaN or stops updating. It is
-  fail-safe, and AI agents are told never to reset it. *Image Trigger* saves a
-  camera's frames from just before and after such an event, unattended. A
-  Micro CAM can be sent back to its home Z when one trips. The new
-  *Correlation* 2D math tool gives a reading of how well an image matches a
-  pattern, for an interlock to watch.
-- **The automatic LC tuner copes with gears that have play.** Beside Newton,
-  *Search* offers *Alternate STMs*, which tunes as one does by hand, and
-  *Servo*, which moves both capacitors to the match the fitted circuit
-  predicts; both learn each motor's gain and backlash as they go. Each step
-  aims at the exact match, solved in closed form. The external RF relays can
-  be switched by a relay driver as well as by an STM. Rollbacks no longer go
-  to another tune's angles, and an STM no longer stops short of its target.
-- **Fixes that kept a measurement from running.** An instrument closing its
-  TCP connection froze its driver at full CPU; a port that failed to reopen
-  stayed dead on Windows. A closed Modbus, Pfeiffer or Fujikin port crashed
-  KAME. Jupyter's stop button killed KAME on Windows. Switching a pulser off
-  while the journal recorded crashed the recorder. Events to the main thread
-  past 4000 were lost, and could silence a window for good. Replay skipped the
-  records of most drivers when seeking. A 2D math tool could not be picked by
-  hovering.
-- **New and fixed drivers.** The Kamoer M1-STP peristaltic pump, as a motor.
-  Oriental Motor CVD2B, FlexCRK and FlexAR fixes. A JAI camera on a Euresys
-  Grablink board opens with the settings it holds; eGrabber interfaces reopen
-  after a failed open. An NI USB-GPIB adapter left mid-transfer by a crashed
-  KAME opens again.
-- **AI agents.** The Pydantic AI menu offers Claude Fable 5.1 and Google's
-  newest Gemini models, Claude requests use prompt caching, and a local
-  Bionic model can always be picked. The MCP tool log names the client and the
-  model behind every call, joined to the usage records. `stop_job` stops a job
-  waiting in `sleep()`.
-- **Windows stay where you put them**, relative to the screen's edges, and go
-  back after a resolution change or a remote-desktop session.
-- **Under the hood.** The pool allocator keeps per-thread free lists, so no
-  allocation walks a thread's chunks, and serves 64 KiB – 4 MiB blocks 2–3x
-  faster; Python scripts and MCP jobs can no longer read freed memory through
-  a payload kept past its Snapshot.
+- **Windows: KAME closes its files with the C library that opened them.** A
+  `kame.exe` linked with MINGW64's Ruby took `fclose()` from Ruby's DLL, which
+  uses another C library than KAME and Qt. A file closed that way stayed open,
+  and now and then KAME crashed, typically on changing the *FileName* of a
+  graph. Saving a `.kam` and the text recorder went the same way.
+- **Two dumps at once no longer crash.** *Dump* touched by the button, an
+  interlock and a script at the same moment deleted one thread twice.
+- **Windows: builds against MSYS2's UCRT64.** MSYS2 has deprecated MINGW64 and
+  no longer offers most of the packages KAME needs there; an environment set up
+  earlier still works. `kame-msyspython.bat` takes the MSYS2 that `kame.exe`
+  was built with, and Qt's own DLLs even if MSYS2 has a Qt 6 too. The Python
+  bundled for `kame.bat` is always the one `kame.exe` was built with, and comes
+  with every DLL it needs. KAME also starts more than once from its launchers,
+  and Jupyter is no longer lost to the Python DLL that comes with Qt's
+  toolchain.
+- **Two KAMEs side by side.** A second KAME, opened to read a journal beside a
+  measurement, asks whether to start in *lock mode*, and then leaves the
+  session journal, `kame.log` and the MCP connection to the first. An AI
+  session started from either one reaches that one.
+- **The LC tuner watches a Newton step while the STMs turn**, and stops it once
+  the best place has gone by. A step that was far too long used to run through
+  the tuning frequency to its end.
+- **Scripts and notebooks.** `%matplotlib inline`, which the MCP server runs on
+  every connection, switched off the loop that Open Measurement and the other
+  Script-pane actions wait for. Creating a driver or a math tool from Python
+  could abort KAME while a measurement ran.
+- **Pydantic AI** can list, read and write files in the notebook's folder,
+  except keys and hidden files. The chat's *Effort* menu reaches local models,
+  and a long chat with one no longer reads itself again at every message.
+- **No lost update, and an end for every transaction**: proved in Lean 4 for
+  models of KAME's transactional memory, for any number of threads. The defects
+  found on the way are fixed; the
+  [conditions](kamestm/README.md#what-is-guaranteed-from-92-beta-on) are listed.
+- **Removed:** the Monte Carlo module for spin ice, now part of *equipoise*.
 
 ---
 
 ## Earlier releases
+
+### 9.1
+- One webcam driver for macOS, Windows and Linux; images show on Windows.
+- *Scalar Interlock* brings instruments to a safe state and latches; *Image
+  Trigger* saves the frames around such an event; a *Correlation* 2D math tool.
+- LC tuner: *Alternate STMs* and *Servo* searches for gears that have play;
+  external RF relays through a relay driver.
+- Fixes: drivers that froze or stayed dead after a TCP connection closed,
+  crashes on a closed Modbus, Pfeiffer or Fujikin port and on Jupyter's stop
+  button (Windows), lost main-thread events, Replay's seek.
+- Kamoer M1-STP pump; Oriental Motor, JAI/Grablink and eGrabber fixes.
+- MCP: the tool log names the client and the model, and `stop_job` stops a job
+  waiting in `sleep()`.
+- Windows stay where you put them, relative to the screen's edges.
 
 ### 9.0
 - The measurement journal: settings and every change to them in `.kamj`, raw
@@ -575,22 +577,27 @@ Notes:
 
 ### Windows (x86-64, MSYS2 / MinGW)
 
-> Requires **Qt ≥ 6.10** with the llvm-mingw64 toolchain.
+> Requires **Qt ≥ 6.10** with the llvm-mingw64 toolchain, and MSYS2 in `C:\msys64`.
 > Open `kame.pro` in **Qt Creator**.
 
-Install dependencies via MSYS2:
+Update MSYS2 with `pacman -Syuu`, then install the dependencies:
 
 ```sh
 pacman -S make \
-    mingw-w64-x86_64-zlib \
-    mingw-w64-x86_64-fftw \
-    mingw-w64-x86_64-gsl \
-    mingw-w64-x86_64-eigen3 \
-    mingw-w64-x86_64-pybind11 \
-    mingw-w64-x86_64-libusb \
-    mingw-w64-x86_64-python-numpy \
-    mingw-w64-x86_64-ruby
+    mingw-w64-ucrt-x86_64-zlib \
+    mingw-w64-ucrt-x86_64-fftw \
+    mingw-w64-ucrt-x86_64-gsl \
+    mingw-w64-ucrt-x86_64-eigen3 \
+    mingw-w64-ucrt-x86_64-pybind11 \
+    mingw-w64-ucrt-x86_64-libusb \
+    mingw-w64-ucrt-x86_64-python-numpy \
+    mingw-w64-ucrt-x86_64-ruby
 ```
+
+These are packages of MSYS2's **UCRT64**. MSYS2 deprecated MINGW64
+(`mingw-w64-x86_64-*`) in March 2026 and has dropped most of the above from it.
+A MINGW64 that was set up earlier and has all of them is still used if UCRT64 has
+not; `qmake MSYS2_PREFIX=C:/msys64/mingw64` insists on it.
 
 For the in-process Jupyter kernel and the notebook server (the
 `kame-msyspython.bat` route below), add the notebook stack — MSYS2's Python is
@@ -598,11 +605,11 @@ For the in-process Jupyter kernel and the notebook server (the
 `pacman`, not `pip`:
 
 ```sh
-pacman -S mingw-w64-x86_64-python-ipykernel \
-    mingw-w64-x86_64-python-ipython \
-    mingw-w64-x86_64-python-jupyter_notebook \
-    mingw-w64-x86_64-python-pyzmq \
-    mingw-w64-x86_64-python-matplotlib
+pacman -S mingw-w64-ucrt-x86_64-python-ipykernel \
+    mingw-w64-ucrt-x86_64-python-ipython \
+    mingw-w64-ucrt-x86_64-python-jupyter_notebook \
+    mingw-w64-ucrt-x86_64-python-pyzmq \
+    mingw-w64-ucrt-x86_64-python-matplotlib
 ```
 
 `python-jupyter_notebook` is the one that provides the `jupyter-notebook`
@@ -613,13 +620,20 @@ from `jupyter_core`, which has no notebook server in it).
 
 NI 488.2 or DAQmx drivers are optional.
 
-**Before running KAME**, copy the following DLLs from `C:\msys64\mingw64\bin` alongside the KAME executable:
+**To launch a build with `kame.bat`**, which needs no MSYS2 on the machine, put
+Python's standard library and the MSYS2 DLLs beside `kame.exe`:
 
 ```
-libfftw3-3.dll  libgsl.dll  libgslcblas-0.dll
-zlib1.dll  libgmp-10.dll  libusb-1.0.dll
-x64-msvcrt-ruby3**.dll
+C:\msys64\ucrt64\bin\python.exe tools\deploy_runtime.py <build dir>
 ```
+
+They have to be of the Python that `kame.exe` was linked against, and the script
+refuses any other. `tools\mkzip.bat`, run in the build directory, does the same
+for the release it collects in `..\kame-win32`. `kame-msyspython.bat` needs
+neither.
+
+Clean a build tree of 9.1 or before, then build: `kame.exe` is not relinked by
+itself for the file-closing fix of 9.2.
 
 The **script files are deployed for you** at link time, into `.\resources`
 next to `kame.exe` — `rubylineshell.rb`, `pythonlineshell.py`, the two
@@ -643,16 +657,20 @@ need it, and `tools\mkzip.bat` calls it when assembling a release.
 
 | Script | Purpose |
 |---|---|
-| `kame.bat` | Standard launch — bundled `.\resources\python3.12` (standard library only, no `pip`). Scripting works; there is no `ipykernel`, so no in-process Jupyter kernel — and therefore nothing for the MCP server to attach to |
-| `kame-msyspython.bat` | Launch with MSYS2 Python (`PYTHONHOME=C:\msys64\mingw64`) — the one to use for the in-process Jupyter kernel, given the `python-ipykernel` packages above |
+| `kame.bat` | Standard launch — bundled `.\resources\python3.x` (standard library only, no `pip`). Scripting works; there is no `ipykernel`, so no in-process Jupyter kernel — and therefore nothing for the MCP server to attach to |
+| `kame-msyspython.bat` | Launch with MSYS2 Python — the one to use for the in-process Jupyter kernel, given the `python-ipykernel` packages above |
+| `kame-msysenv.bat` | Not launched directly; `kame-msyspython.bat` `call`s it to find the MSYS2 environment that `kame.exe` was built with. `set MSYS2_PREFIX=...` if it is not under `C:\msys64` |
 | `kame-qtenv.bat` | Not launched directly; both of the above `call` it to find Qt. Several Qt versions may coexist — it takes the highest and caches the choice in `qtdir.txt`. Run `kame-qtenv.bat print` to see what it would use, put a specific `Qt6Core.dll` path in `qtdir.txt` to pin one, or `set QTROOT=D:\Qt` if your Qt is somewhere unusual |
 
 To launch from Qt Creator, add to **Projects → Environment**:
 
 ```
-PATH=C:\msys64\usr\bin;C:\msys64\mingw64\bin;C:\msys64\mingw64\lib
-PYTHONHOME=C:\msys64\mingw64
+PATH=C:\Qt\6.x.x\llvm-mingw_64\bin;C:\msys64\ucrt64\bin;C:\msys64\ucrt64\lib;C:\msys64\usr\bin
+PYTHONHOME=C:\msys64\ucrt64
 ```
+
+Qt's own `bin` has to come first: MSYS2 has a Qt 6 of its own, which `qtconsole`
+and others install, and `kame.exe` cannot run with it.
 
 ---
 
@@ -765,7 +783,7 @@ versioned `python3.X` names — and picks the first that can actually import
 `jupyter_client` and either of the two mcp entry points.
 
 > **On Windows, use a `kame-mcp-venv`.** None of the interpreters KAME can
-> otherwise reach will do: the bundled `resources\python3.12` has no `pip`,
+> otherwise reach will do: the bundled `resources\python3.x` has no `pip`,
 > MSYS2's Python is `EXTERNALLY-MANAGED` with no `pip` module (and `mcp` /
 > `pydantic-ai` are not in `pacman`), and `python3` on `PATH` is usually the
 > Microsoft Store App-Execution-Alias stub, which only prints an
