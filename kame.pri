@@ -98,9 +98,20 @@ macx {
 
 win32 {
     contains(QMAKE_HOST.arch, x86_64) {
-        INCLUDEPATH += c:/msys64/mingw64/include
-        INCLUDEPATH += c:/msys64/mingw64/include/eigen3
-        LIBS += -Lc:/msys64/mingw64/lib
+        # The MSYS2 environment that supplies GSL, FFTW, Eigen, zlib, libusb,
+        # Ruby and Python.  MSYS2 deprecated MINGW64 in 2026-03 and has been
+        # dropping its packages since (gsl, fftw, eigen3, pybind11, libusb and
+        # numpy are gone), so a new machine can only be set up with UCRT64.  An
+        # existing, complete MINGW64 is still preferred, so that machines set up
+        # earlier keep building as they did.  Override: qmake MSYS2_PREFIX=...
+        # tools/kame-msyspython.bat makes the same choice at run time.
+        isEmpty(MSYS2_PREFIX) {
+            exists(c:/msys64/mingw64/include/gsl/gsl_math.h): MSYS2_PREFIX = c:/msys64/mingw64
+            else: MSYS2_PREFIX = c:/msys64/ucrt64
+        }
+        INCLUDEPATH += $${MSYS2_PREFIX}/include
+        INCLUDEPATH += $${MSYS2_PREFIX}/include/eigen3
+        LIBS += -L$${MSYS2_PREFIX}/lib
     }
     else {
         INCLUDEPATH += c:/msys64/mingw32/include

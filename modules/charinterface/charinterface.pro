@@ -70,7 +70,7 @@ win32 {
     SOURCES += \
         cyfxusb.cpp
 
-    exists("c:/msys64/mingw64/include/libusb-1.0/libusb.h") {
+    exists("$${MSYS2_PREFIX}/include/libusb-1.0/libusb.h") {
         SOURCES += \
             cyfxusb_libusb.cpp
         LIBS += -lusb-1.0

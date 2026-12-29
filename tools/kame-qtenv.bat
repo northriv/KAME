@@ -36,6 +36,9 @@ set "BESTVER="
 rem ---- 1. the cache, if it still points at something --------------------------
 if exist "%QTCACHE%" (
     set /p QTCORE=<"%QTCACHE%"
+    rem Caches written before 2026-12-29 end in a space (see step 4): `if exist`
+    rem ignores it, but PATH got "...\llvm-mingw_64 \bin".  %%~f drops it.
+    for %%F in ("!QTCORE!") do set "QTCORE=%%~fF"
     if not exist "!QTCORE!" (
         echo Cached Qt path no longer exists; searching again.
         del "%QTCACHE%" 2>nul
@@ -70,9 +73,12 @@ if not defined QTCORE (
     exit /b 1
 )
 
-rem Remember it, so the next launch costs nothing.  A read-only install just
-rem means the search happens again; it must not be fatal.
->"%QTCACHE%" echo !QTCORE! 2>nul
+rem ---- 4. remember it, so the next launch costs nothing -----------------------
+rem A read-only install just means the search happens again; it must not be
+rem fatal.  Nothing may follow !QTCORE! on the line: `echo !QTCORE! 2>nul` also
+rem wrote the space before 2>nul, and every launch after the first died with
+rem 0xC0000135 (Qt DLLs not found).
+2>nul (>"%QTCACHE%" echo !QTCORE!)
 
 set "QTDIR=!QTCORE:\bin\Qt6Core.dll=!"
 set "QTTOOLDIR="

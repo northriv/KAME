@@ -13,9 +13,18 @@ import signal
 import multiprocessing
 if os.name == 'nt':
 	#needed to import system modules.
-	for p in os.environ['PATH'].split(os.pathsep):
-		if os.path.isdir(p):
-			os.add_dll_directory(p)	
+	#Windows leaves the search order of these directories undefined; in practice
+	#the last one added is searched first, hence reversed() to keep PATH's order.
+	#A directory with ANOTHER Python's libpython3.dll must stay out altogether:
+	#Qt's llvm-mingw ships one (3.13, for lldb), and tornado's speedups.pyd, a
+	#stable-ABI module, bound to it instead of ours: "SystemError: initialization
+	#of speedups did not return an extension module", and no Jupyter.
+	import _winapi
+	_pydlldir = os.path.dirname(_winapi.GetModuleFileName(sys.dllhandle))
+	for p in reversed(os.environ['PATH'].split(os.pathsep)):
+		if os.path.isdir(p) and (os.path.samefile(p, _pydlldir) or not any(
+				os.path.exists(os.path.join(p, f)) for f in ('libpython3.dll', 'python3.dll'))):
+			os.add_dll_directory(p)
 else:
 	try:
 		multiprocessing.set_start_method('fork') #needed for Apple silicon
