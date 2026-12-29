@@ -25,10 +25,14 @@ untracked=`mktemp /tmp/mkzip-untracked.XXXXXX`
 trap 'rm -f "$untracked"' EXIT
 git ls-files --others | sed -e 's|^|/|' > "$untracked"
 
+# kame_ja.qm is the one .qm that is tracked: qmake deploys it, and mkzip.bat
+# stops without it.  rsync takes the first pattern that fits, so it is named
+# before "*.qm" is excluded.
 dir=../2.1-backups
 mkdir -p $dir/$file
 rm -f $logfile
 rsync --exclude-from="$untracked" \
+	--include "/kame_ja.qm" \
 	--exclude "linux686" \
 	--exclude "kdedarwin" \
 	--exclude "macosx" \
