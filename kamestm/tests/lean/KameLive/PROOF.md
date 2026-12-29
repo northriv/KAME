@@ -145,6 +145,7 @@ The proof, by contradiction:
 | `Crowd` | T0 and T1, theorems 10 and 11 |
 | `Plain` | A transaction that does not change the shape has no exceptions |
 | `Look` | Code that looks at its `Snapshot` to choose what it does: theorems 74 and 75 |
+| `Family` | The same for several threads together, which may take any step: for theorem 80 in `KameNum` |
 
 **All of them end (theorem 12).**  Given the long-run rule `Yields`, this is theorem 11 and induction from the oldest
 on.  Who goes first for a short time is a matter of optimization, and is neither in the model nor in the hypotheses.
@@ -157,5 +158,19 @@ ends.  After T1:
    the real run.  Alone, it commits nothing, so by theorem 2 each of its Snapshots shows the world of that moment.  Those
    of the real run show the same: they differ only in how wrappers and serials are numbered.
 3. So the code does the same at every try.  This is one transaction repeated, and theorem 11 applies.
+
+**With the transactions inside (theorems 80 and 81, `KameNum/Settle.lean`).**  Suppose that there is no such node for `t` and the
+transactions inside it (the family), and that no transaction of `t` ends.
+
+1. From some step on, the threads outside do not write any more to the nodes that the family looks at.  Beside the real
+   run, let only the family move (`Family`).  Whatever it reads is the world of this second run at some moment of the
+   same try.
+2. If `t` stays inside one try for ever, the transactions inside come to an end, and theorem 74 applies.
+3. Otherwise the world of the second run changes by nothing but the commits of the transactions inside.  They leave
+   payloads and lists as they are, so that each try inserts the same nodes in the same places.
+4. A number that a transaction inside raises to is at most that of a node above, read in the same try, and a constant
+   more.  With `leadsBackTo()`, this is what theorem 76 needs, so that the numbers stay as they are from some step on.
+5. A commit of a transaction inside makes a number larger.  So there are none after that, and the code does the
+   same at every try.  Theorem 74 applies.
 
 That the negotiation of the C++ keeps to `Yields` was not proved, but tried (section 3 of `README.md`).

@@ -72,10 +72,10 @@ noncomputable def replay {k : Nat} (w : World n α) : List (Fin k × Event n α)
   | _ :: es => replay w es
 
 /-- The packet `q` shows the world `w`.  For a `Transaction`: every value seen from the root of `tx` is that of
-`w`, and so are the children of every node that has a packet in `q`.  For a `SingleTransaction`: the value of
-that node is that of `w`. -/
+`w`, and so are the children of every node that has a packet in `q`.  For a `SingleTransaction`: the value and the
+children of that node are those of `w`. -/
 def Shows (w : World n α) : Tx n α → Packet n α → Prop
   | .tree x _ _, q => q.view x = w.view x ∧ ∀ l r, q.get l = some r → r.kid = w.kid (dest x l)
-  | .single x _, q => q.val = w.val x
+  | .single x _, q => q.val = w.val x ∧ q.kid = w.kid x
 
 end KameDag

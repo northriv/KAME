@@ -151,7 +151,7 @@ theorem rS_id : ∀ {s : Slot n α}, rS id s = s
   | .null => by rw [rS]
   | .pkt q => by rw [rS, rK_id (q := q)]
 end
-theorem Sim.refl {S : Fin n → Prop} {L : Live n α} : Sim S L L := by
+theorem rTh_id {L : Live n α} : (∀ w : Wrap n α, rW id w = w) ∧ (rLive id id L).toTh = L.toTh := by
   have e1 : ∀ {β} {f : β → β} {l : List β}, (∀ x, f x = x) → l.map f = l := fun h => by
     rename_i f l; rw [show f = id from funext h]; exact List.map_id _
   have hO : ∀ o : Option (Packet n α), o.map (rK id) = o := fun o => by cases o <;> first | rfl | exact congrArg some rK_id
@@ -179,9 +179,11 @@ theorem Sim.refl {S : Fin n → Prop} {L : Live n α} : Sim S L L := by
   have mP : ∀ l : List (Fin n × Wrap n α), l.map (rP id) = l := fun _ => e1 hP
   have hpc : rPc id L.pc = L.pc := by
     cases L.pc <;> simp only [rPc, hC, hF, hW, hY, hL, hG, hJ, hU, rK_id, mE, mP]
-  refine ⟨id, id, ⟨fun _ _ h => h, rfl⟩, ⟨fun _ _ h => h, rfl⟩, fun _ h => h, fun _ h => h, ?_, fun _ _ => (hW _).symm, fun _ _ => rfl⟩
-  show L.toTh = { pc := rPc id L.pc, me := L.me, news := L.news.map id, col := L.col, moved := L.moved, marks := L.marks, passes := L.passes }
+  refine ⟨hW, ?_⟩
+  show ({ pc := rPc id L.pc, me := L.me, news := L.news.map id, col := L.col, moved := L.moved, marks := L.marks, passes := L.passes } : Th n α) = L.toTh
   rw [hpc, List.map_id]
+theorem Sim.refl {S : Fin n → Prop} {L : Live n α} : Sim S L L :=
+  ⟨id, id, ⟨fun _ _ h => h, rfl⟩, ⟨fun _ _ h => h, rfl⟩, fun _ h => h, fun _ h => h, (rTh_id (L := L)).2.symm, fun _ _ => ((rTh_id (L := L)).1 _).symm, fun _ _ => rfl⟩
 
 /-- When another thread moves without writing to the nodes in `S`, they still match. -/
 theorem Sim.other {S : Fin n → Prop} {L M M' : Live n α} (h : Sim S L M) (h1 : M'.toTh = M.toTh) (h2 : M.mem.next ≤ M'.mem.next) (h3 : M.fresh ≤ M'.fresh)

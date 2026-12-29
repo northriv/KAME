@@ -88,7 +88,7 @@ omit [DecidableEq α] in
 theorem shows_now (hm : MemInv m g w) {tx : Tx n α} {q : Packet n α} (h : Latest m tx.node q)
     (hc : (tx.isSingle || !q.missing) = true) : Shows w tx q := by
   cases tx with
-  | single x f => exact hm.val h
+  | single x f => exact ⟨hm.val h, hm.kid h⟩
   | tree x f ops =>
     have hf : q.missing = false := by simpa [Tx.isSingle] using hc
     exact ⟨hm.view h hf, fun l r h' => hm.kid (hm.get_latest h hf l r h')⟩

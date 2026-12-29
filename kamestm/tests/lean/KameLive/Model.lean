@@ -287,6 +287,9 @@ def Uses (ord : Fin n → List (Fin n)) (pc : Pc n α) (a : Fin n) : Prop := mat
   | .unload _ _ u => a = u.c
   | .gather _ j | .attach _ j _ _ => a = j.c
 
+/-- The same for the step `ch`, which need not take the next child. -/
+def Touches (ord : Fin n → List (Fin n)) (pc : Pc n α) (ch : Choice n α) (a : Fin n) : Prop := Uses ord pc a ∨ ch = .child a ∨ ch = .same a
+
 /-- The loop in the C++: when `tx` has ended, also with a lost commit, starts it again.  Otherwise `next`. -/
 def loop (ord : Fin n → List (Fin n)) (tx : Tx n α) (L : Live n α) : Option (Live n α × Event n α) :=
   match L.pc with
@@ -352,14 +355,15 @@ def _root_.KameDag.Packet.lists (q : Packet n α) (x d c : Fin n) : Prop := ∃ 
 inductive Code (n : Nat) (α : Type) where
   /-- Does `tx` at every try.  A `SingleTransaction` is one of these. -/
   | same (tx : Tx n α)
-  /-- A `Transaction` on `x`.  The values that it writes, and which nodes it inserts and releases and in which order, are
-  a function `f` of all that its `Snapshot` shows: the values (`none` for a node that is not in there) and the lists. -/
-  | looks (x : Fin n) (f : (Fin n → Option α) → (Fin n → Fin n → Prop) → (Fin n → α) × List (Op n α))
+  /-- A `Transaction` on `x`.  The values that it writes (as a function, see `Tx.tree`), and which nodes it inserts and
+  releases and in which order, are a function `f` of all that its `Snapshot` shows: the values (`none` for a node that is
+  not in there) and the lists. -/
+  | looks (x : Fin n) (f : (Fin n → Option α) → (Fin n → Fin n → Prop) → ((Fin n → Option α) → Fin n → α) × List (Op n α))
 
 /-- What it does if its `Snapshot` is `q`. -/
 def Code.does : Code n α → Packet n α → Tx n α
   | .same tx, _ => tx
-  | .looks x f, q => .tree x (fun _ => (f (q.view x) (q.lists x)).1) (f (q.view x) (q.lists x)).2
+  | .looks x f, q => .tree x (f (q.view x) (q.lists x)).1 (f (q.view x) (q.lists x)).2
 
 /-- From step `i0` on, `t` runs `code` again and again, as `Loops` says for one transaction.  In the model a transaction
 has all that it does from the start, so that this is only said once there is the `Snapshot`: it must be what `code` does

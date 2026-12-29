@@ -1,6 +1,6 @@
 import KameDag.Theorems
 /-!
-# The numbers that keep cycles out (`Packet::m_number`, KAME from 65c8632df on, as of 070ead3f6)
+# The numbers that keep cycles out (`Packet::m_number`, KAME from 65c8632df on, as of ed8d93f2e)
 
 Each packet has a number.  `insert()` lets a child in only if its number is larger than that of the parent, and
 raises it first if needed (`raiseNumber()`).  The number is in the packet, beside the list, so that the contents

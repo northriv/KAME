@@ -17,7 +17,7 @@ variable {n k : Nat} {α : Type} [DecidableEq α] {ord : Fin n → List (Fin n)}
 
 theorem shows_re {ρ : Nat → Nat} {tx : Tx n α} {q : Packet n α} (h : Shows w tx q) : Shows w tx (rK ρ q) := by
   cases tx with
-  | single x f => exact rK_val.trans h
+  | single x f => exact ⟨rK_val.trans h.1, rK_kids.trans h.2⟩
   | tree x f ops =>
     refine ⟨view_re.trans h.1, fun l r hr => ?_⟩
     rw [rK_get] at hr
@@ -40,7 +40,7 @@ theorem does_same {code : Code n α} {q q' : Packet n α} (h : Shows w (code.doe
         exact ⟨l', r', h6, h7, by rw [h'.2 _ _ h6, h7, ← h2, ← h.2 _ _ h1]; exact h3⟩
     have e1 : q.view x = q'.view x := h.1.trans h'.1.symm
     have e2 : q.lists x = q'.lists x := funext fun d => funext fun c => propext ⟨key h h' d c, key h' h d c⟩
-    show Tx.tree x (fun _ => (f (q.view x) (q.lists x)).1) (f (q.view x) (q.lists x)).2 = _
+    show Tx.tree x (f (q.view x) (q.lists x)).1 (f (q.view x) (q.lists x)).2 = _
     rw [e1, e2]; rfl
 
 /-! ## The run in which `t` is alone -/

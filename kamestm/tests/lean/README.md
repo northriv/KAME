@@ -23,7 +23,7 @@ instead (theorem 12).
 which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
 Versions up to 88d6ce369 differ from the model in one place, which is described at the end of section 1.
-`KameNum` describes KAME from 070ead3f6 on.
+`KameNum` describes KAME from ed8d93f2e on.
 
 Lean checks the proofs.  What it cannot check is
 
@@ -35,9 +35,9 @@ That is for a person to do, and this file is meant to help.
 | | Beside the C++ | Then | The rest is the proof |
 |---|---|---|---|
 | Safety | `KameDag/Model.lean` (890 lines) | `KameDag/Spec.lean` (80 lines), the statements in `KameDag/Theorems.lean`, and in `KameDag/Paper.lean` for the invariants of the paper | 5,000 lines |
-| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (200 lines), and the statements in `KameLive/Theorems.lean` | 10,500 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
+| Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (200 lines), and the statements in `KameLive/Theorems.lean` | 11,300 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
 | Own copies | `Act` in `KameOwn/Model.lean` (85 lines) | the statements in `KameOwn/Theorems.lean`, and the last one in `KameDag/Own.lean` | 1,700 lines |
-| No cycle | `payload`, `raise`, the code of a transaction (`Own` to `startCode`), `Saw` and `Inside` in `KameNum/Model.lean` (130 lines) | `AllCoded` in the same file, and the statements in `KameNum/Theorems.lean` | 600 lines |
+| No cycle | `payload`, `raise`, the code of a transaction (`Own` to `startCode`), `Saw` and `Inside` in `KameNum/Model.lean` (130 lines); for 80 and 81, all of `KameNum/Nested.lean` (145 lines) | `AllCoded` in the first file, and the statements in `KameNum/Theorems.lean` | 1,200 lines |
 
 There is no need to read the proofs.
 
@@ -265,7 +265,7 @@ of the payload, and to raise it is to write to the node.  Theorem 1 therefore ho
 69. `number_grows`: the number of a node never decreases.
 70. `child_larger`: at any time, the number in the current packet of a child is larger than that in the current packet
     of its parent.
-71. `no_cycle`: so there is no cycle at any time.  This is the hypothesis "the shape has no cycle" of theorems 6 to 13, 74 and 75.
+71. `no_cycle`: so there is no cycle at any time.  This is the hypothesis "the shape has no cycle" of theorems 6 to 13, 74, 75, 80 and 81.
 72. `single_careful`: a value written by a `SingleTransaction` leaves the numbers as they are now.
 73. `insert_right`: if nothing is changed by others meanwhile, `raiseNumber()` meets the new parent, and `insert()` throws
     for this reason, if and only if there would be a cycle.  (`insert()` throws for another reason if the node is on the
@@ -300,18 +300,55 @@ transaction is raised at once, by a transaction inside this one, and what is bel
 The next try then starts from the higher numbers.  This would go on for ever if the node raised led back to the one
 whose number it was raised from: by the lists of now, which others still see, and what this try has inserted up to there,
 the pair that it is about to insert included, even if it has released a link between.  `insert()` throws an exception in
-that case (`leadsBackTo()`), and this is a hypothesis of 76 (`Inside`).  Before 7a8713dd3 it did not, and up to 070ead3f6 it left
-out the pair that it was about to insert: AB and AC in section 4, found while this was proved.  What the try inserts later
+that case (`leadsBackTo()`), and this is a hypothesis of 76 (`Inside`).  Before 7a8713dd3 it did not, before 070ead3f6 it left
+out the pair that it was about to insert, and before ed8d93f2e it did not look if the try had released nothing: AB, AC and AD in
+section 4, found while this and theorem 80 were proved.  What the try inserts later
 does not count.  With `R` → `Q`, `R` → `Y` and `X` → `Y`, a transaction may insert `X` into `Q`, release it, and insert `Q` into
 `Y`: the first call raises `X`, which does not lead to `Q` yet, and the second try commits.
 
-**Checked by reading only:** how 75 and 76 fit together.  In the model, a transaction inside `t` is one of another
-thread.  In the C++ it takes over the start time of `t` once that has tagged a node, as it does when it has to try again
-(priority `NORMAL` or `HIGHEST`), so that the others stop writing to the nodes it looks at as well.
-From then on the lists do not change any more, nor what the Snapshots of `t` show but for the numbers, and by 76 those
-soon stay as they are.  After that no transaction inside `t` is started for this purpose, as `raiseNumber()` starts one only
-if the number is too small.  This is what the rule of 75 needs.  Two transactions that raise the numbers of each
-other in turn come to an end in the same way, the older one first; `transaction_insert_cycle_test` tests it.
+#### The transactions inside `insert()`
+
+In the model, a transaction inside that of `t` is one of another thread.  For theorem 74 it is one of the others, so that
+74 says nothing about a transaction that is disturbed by those inside it.  This is what 80 and 81 are for.  `Fam` is `t`
+together with the threads for the transactions inside.
+
+80. `nested_or_fought`: theorem 74 with the transactions that `insert()` runs inside.  If no transaction that `t` runs with
+    its code ever ends, there is a node that `t` or a transaction inside it looks at again and again, and that threads
+    outside write to again and again.
+81. `all_nested_end`: theorem 75 with these.  **In the long run, all of them end**, with a commit or an exception, and with
+    a commit if the transaction does not change the shape.  The rule taken for granted is that of 12 and 75, for `t` together
+    with the transactions inside it.
+
+This is why it ends.  Once the threads outside do not write any more to the nodes that `t` and the transactions inside it
+look at, only the latter change anything, and they change nothing but numbers.  Which nodes a try inserts where depends on
+payloads and lists alone, and is the same every time from there on.  By 76 the numbers soon stay as they are.  After that no
+transaction inside commits any more, as `raiseNumber()` starts one only if the number is too small, and theorem 74 applies.
+
+The hypotheses are in `Nests` (`KameNum/Nested.lean`), and this is the place to compare with the C++:
+
+| C++ | `KameNum/Nested.lean` |
+|---|---|
+| the closure given to `iterate_commit()`: a function of what the `Snapshot` shows, and of what the try sees later, outside or in nodes that it has inserted online | `Closure`, `does` |
+| no program can read `m_number` | `Blind` |
+| what a `Snapshot` shows, and what the packet of a node inserted online shows | `Reads` |
+| the recursion of `raiseNumber()`: which node is raised from which, and by how much | `Way` |
+| `raiseNumber()` for a node that is not in the packets: `packetSeenBy()`, `leadsBackTo()`, `iterate_commit()` | `Raises` |
+| the outer transaction stands still while one inside runs | `within`, `still` |
+| each transaction inside ends, by 74, and a try has a finite number of them | `commits`, `finite` |
+
+What the transactions inside do is only said for a try in which no thread outside interferes (`Undisturbed`), as it is for
+`t` in 74 (`Calm`).
+
+Not covered:
+
+- transactions, or a `Snapshot` of more than one node, that the program itself runs inside its closure.  Those can be anything.
+- a try that inserts a node online, releases a child of that, inserts the same child there again online, and then inserts
+  something below that child.  `Reads` does not say what the packet of the child shows in this case.
+
+**Checked by reading only:** that the rule holds for the transactions inside as well.  In the C++, one takes over the start
+time of `t` once that has tagged a node, as it does when it has to try again (priority `NORMAL` or `HIGHEST`), so that the
+others stop writing to the nodes it looks at, too.  Two transactions that raise the numbers of each other in turn come to an
+end in the same way, the older one first; `transaction_insert_cycle_test` tests it.
 
 **Not said by any of the four:** how long anything takes, or that the C++ program is correct.
 
@@ -415,8 +452,8 @@ links, stood still for more than 20 seconds; after it, none of 1152.  Without Th
 to 4 seconds before, and none more than 0.05 seconds after.  With one parent for each node, W was not seen, even with a
 clock that made such starts common.
 
-And five are in the check for cycles.  X, Z and AA were found by reading.  `KameNum` was made after that; in its terms, AA is
-a commit that is not a `Part` (`old_commit`).  AB and AC were found by comparing the hypotheses of theorem 76 with the C++.
+And six are in the check for cycles.  X, Z and AA were found by reading.  `KameNum` was made after that; in its terms, AA is
+a commit that is not a `Part` (`old_commit`).  AB, AC and AD were found by comparing the hypotheses of theorems 76 and 80 with the C++.
 One thread is enough for all but AA:
 
 | | When | What happened | Fixed in |
@@ -426,6 +463,7 @@ One thread is enough for all but AA:
 | AA | A `SingleTransaction` writes to a node, and before its commit `insert()` raises the number of that node | The commit puts the old number back.  From there on, insertions that make a cycle can pass.  In 65c8632df only | bd8fbe3ba |
 | AB | `insert()` finds a node with too small a number, and a node below it is in the tree of the transaction as well.  Either it goes on to nodes whose numbers are large enough, or the node leads back, by a link that this attempt has released, to the one whose number it is raised from | The transaction makes itself fail at every try, and never ends.  From 65c8632df on | 7a8713dd3 |
 | AC | The same, but the way back to that node ends with the very pair that `insert()` is about to make.  With `R` → `A`, `B`, `C` and `D` → `A`: insert `D` into `C`, `B` into `A`, release `B` from `A`, and insert `C` into `B` | The same.  From 7a8713dd3 on; before, AB | 070ead3f6 |
+| AD | A transaction makes a cycle by two insertions, and releases nothing.  The first one raises a node outside, below which there is a node of its own tree.  With `R` → `A`, `B`, `C` → `A` and `D` → `B`, and the nodes made in the order `C`, `D`, `A`, `B`, `R`: insert `D` into `A`, and `C` into `B` | The second `insert()` should throw.  It does not, as it looks only below nodes whose numbers are small enough, and those in its own packets are not up to date.  The transaction makes itself fail at every try, and never ends.  From 65c8632df on | ed8d93f2e |
 
 Up to 31a76da26, two transactions that inserted two nodes into each other at the same time could both be committed.
 This was known, and written down as a limit.  The numbers were brought in against it (65c8632df).
@@ -524,6 +562,13 @@ of `Inside`, or if what was inserted and released is forgotten (`hw`), numbers c
 
 One thread ran 10.4 million random transactions of 2 to 9 insertions and releases on 6 nodes with 070ead3f6.  All ended within
 60 tries.  In 7a8713dd3, 142 of 8 million did not (AC), and in the version before that, 314 of 1.6 million (AB).
+None of these tried to make a cycle on purpose.  Of 1.8 million that did so now and then, 4 did not end with 070ead3f6 (AD).
+With ed8d93f2e all of them ended, and the results were the same otherwise.
+
+For 80, the hypotheses were held beside the C++ by checks put into `raiseNumber()`: which node is raised from which and by how
+much, that a transaction inside changes something if and only if the number was too small, and that everything below its root
+is in its own tree.  In 3.3 million transactions inside, on one thread and on two, none of them failed.  In Lean, a run of nine
+steps, in which one inside commits, satisfies all of `Nests`.
 
 **A second checker.**  `nanoda`, a checker for Lean proofs written separately from Lean, accepts the proofs with
 the same three axioms.  It was not run again after 2026-12-28: `KameNum`, and the changes of `commit` (`Part`) and of

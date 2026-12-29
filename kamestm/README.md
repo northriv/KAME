@@ -441,15 +441,15 @@ For progress also:
    the time, those of lower priority make no progress.  This is intended.
 7. The transaction's own code comes to an end, with all that runs inside it, and takes
    no nested `Snapshot` of the kind the Caution further up warns of.  The models have no
-   transactions inside others; that these go on too was tested, not proved.
-8. **What a try does depends only on what its `Snapshot` shows**: the values, and which
-   nodes are below which.  The code may look there first, and then choose what to write,
-   to insert and to release.  If it also chooses by something else (the time, a random
-   number, what it reads from a node that it has just inserted online), safety holds,
-   but progress is not proved, as the tries could differ for ever.  `insert()` itself
-   looks at more, the numbers that keep cycles out, and may raise some of them in a
-   transaction of its own.  That this comes to an end is a theorem as well, but how the
-   two fit together was checked by reading.
+   transactions inside others, but for those that `insert()` runs; that other ones go on
+   too was tested, not proved.
+8. **What a try does depends only on what it sees in the tree**: the values, and which
+   nodes are below which, in its `Snapshot` and in the nodes that it inserts online.  The
+   code may look there first, and then choose what to write, to insert and to release.
+   If it also chooses by something else (the time, a random number), safety holds, but
+   progress is not proved, as the tries could differ for ever.  `insert()` itself looks
+   at more, the numbers that keep cycles out, and may raise some of them in a
+   transaction of its own.  That is part of the theorem.
 
 There is no bound on the time or the number of retries.
 

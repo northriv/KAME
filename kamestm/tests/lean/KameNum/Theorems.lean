@@ -1,4 +1,4 @@
-import KameNum.Again
+import KameNum.Settle
 import KameLive.Theorems
 /-!
 # The theorems: no cycle, whatever is inserted at the same time
@@ -107,14 +107,8 @@ however often it fails and tries again: from some step `i0` on, they stay as the
 that it has inserted. -/
 theorem raises_end {w : Nat → World n (Cell β)} {S : Fin n → Prop} {N : Nat → Fin n → Nat} {K : Nat}
     (hw : ∀ o a c, (w o).kid a c = true → (w (o + 1)).kid a c = true)
-    (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Inside w S N K i) : ∃ i0, ∀ i, i0 ≤ i → ∀ a, S a → N i a = N i0 a := by
-  obtain ⟨B, hB⟩ := inside_bounded hw h
-  obtain ⟨i0, h1⟩ := common (n := n) (P := fun a i => S a → ∀ j, i ≤ j → N j a = N i a) fun a => by
-    by_cases ha : S a
-    · obtain ⟨i1, h2⟩ := bounded_stops (f := fun i => N i a) (fun i => inside_grows h i a ha) fun i => hB i a ha
-      exact ⟨i1, fun i hi _ j hj => (h2 j (Nat.le_trans hi hj)).trans (h2 i hi).symm⟩
-    · exact ⟨0, fun _ _ ha' => absurd ha' ha⟩
-  exact ⟨i0, fun i hi a ha => h1 a i0 (Nat.le_refl _) ha i hi⟩
+    (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Inside w S N K i) : ∃ i0, ∀ i, i0 ≤ i → ∀ a, S a → N i a = N i0 a :=
+  rises_end hw fun i => (h i).imp id Inside.rises
 
 /-! ## That the commits write what the C++ does with the numbers follows from the code -/
 
@@ -141,6 +135,56 @@ theorem never_cycle {es : List (Fin k × Event n (Cell β))} {s : State n k (Cel
     (hc : AllCoded ⟨v, fun _ _ => false⟩ es) : Acyclic (replay ⟨v, fun _ _ => false⟩ es) :=
   no_cycle nofun (coded_careful h hc)
 
+/-! ## Transactions inside a transaction (74 and 76 together) -/
+
+section
+variable {H : History k v K} {ord : Fin n → List (Fin n)} {i0 : Nat}
+
+/-- **Theorem 80 (theorem 74 with the transactions that `insert()` runs inside).**  `t` runs `code` from step `i0` on, and
+the threads in `G` do the transactions inside it (`Nests`).  If no transaction of `t` ever ends, there is a node that `t` or
+a transaction inside it looks at again and again, and that threads outside write to again and again. -/
+theorem nested_or_fought {t : Fin k} {G : Fin k → Prop} {x : Fin n} {code : Closure n β} (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t)
+    (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : H.Sane t i0) (hord : ∀ a c, c ∈ ord a) (never : ¬ H.Done t i0) :
+    ∃ a, (∀ i, ∃ j, i ≤ j ∧ Fam t G (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a) ∧
+      ∀ i, ∃ j, i ≤ j ∧ ¬ Fam t G (H.who j) ∧ Writes H j a := nests_end h often hac hs hord never
+
+/-- **Theorem 81 (theorem 75 with the transactions that `insert()` runs inside).**  `S` are the threads that run a
+transaction at step `i0`, and `G t` are those for the transactions inside that of `t`.  The rule is that of 75, for `t`
+together with these: if all that are older than `t` have ended and `t` does not, the threads outside some day stop writing
+to the nodes that `t` or a transaction inside it looks at again and again.  Then each thread in `S` ends its
+transaction, with a commit or an exception.  If that transaction does not change the shape, it is with a commit. -/
+theorem all_nested_end {S : Fin k → Prop} {G : Fin k → Fin k → Prop} {age : Fin k → Nat}
+    (runs : ∀ t, S t → ¬ H.Done t i0 → (∀ i, ∃ j, i ≤ j ∧ H.who j = t) ∧
+      (((∀ u, ¬ G t u) ∧ ∃ code, H.Runs ord t code i0) ∨ ∃ x code, Nests H ord t (G t) x code i0))
+    (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : ∀ t, S t → H.Sane t i0) (hord : ∀ a c, c ∈ ord a)
+    (rule : ∀ t, S t → ¬ H.Done t i0 → (∀ u, S u → age u < age t → H.Done u i0) →
+      ∀ a, (∀ i, ∃ j, i ≤ j ∧ Fam t (G t) (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a) →
+        ∃ i, ∀ j, i ≤ j → ¬ Fam t (G t) (H.who j) → ¬ Writes H j a) :
+    ∀ t, S t → ∃ i tx, i0 ≤ i ∧ H.EndsAt t tx i ∧ (Plain tx → H.ev i = .commit tx) := by
+  have main : ∀ m t, age t < m → S t → H.Done t i0 := by
+    intro m
+    induction m with
+    | zero => exact fun t h _ => absurd h (Nat.not_lt_zero _)
+    | succ m ih =>
+      intro t hm ht
+      refine Classical.byContradiction fun hn => ?_
+      have key : ∃ a, (∀ i, ∃ j, i ≤ j ∧ Fam t (G t) (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a) ∧
+          ∀ i, ∃ j, i ≤ j ∧ ¬ Fam t (G t) (H.who j) ∧ Writes H j a := by
+        obtain ⟨often, ⟨hG, code, h⟩ | ⟨x, code, h⟩⟩ := runs t ht hn
+        · obtain ⟨a, h1, h2⟩ := looks_or_fought h often hac (hs t ht) hord hn
+          refine ⟨a, fun i => ?_, fun i => ?_⟩
+          · obtain ⟨j, h3, h4, h5⟩ := h1 i; subst h4; exact ⟨j, h3, .inl rfl, .inl h5⟩
+          · obtain ⟨j, h3, h4, h5⟩ := h2 i; exact ⟨j, h3, fun h => h.elim h4 (hG _), h5⟩
+        · exact nests_end h often hac (hs t ht) hord hn
+      obtain ⟨a, h1, h2⟩ := key
+      obtain ⟨i, hi⟩ := rule t ht hn (fun u hu hl => ih u (Nat.lt_of_lt_of_le hl (Nat.le_of_lt_succ hm)) hu) a h1
+      obtain ⟨j, hj, h3, h4⟩ := h2 i
+      exact hi j hj h3 h4
+  intro t ht
+  obtain ⟨i, tx, h1, h2⟩ := main _ t (Nat.lt_succ_self _) ht
+  exact ⟨i, tx, h1, h2, fun hp => plain_commits_at hp h2⟩
+end
+
 end KameNum
 
 /-! Only the standard axioms of Lean are used (`sorryAx` here would mean a hole in the proof). -/
@@ -152,3 +196,5 @@ end KameNum
 #print axioms KameNum.raises_end
 #print axioms KameNum.coded_careful
 #print axioms KameNum.never_cycle
+#print axioms KameNum.nested_or_fought
+#print axioms KameNum.all_nested_end

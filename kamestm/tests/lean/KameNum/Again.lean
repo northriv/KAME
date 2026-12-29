@@ -130,13 +130,21 @@ theorem rank_step {w : Nat → World n (Cell β)} (hw : ∀ o a c, (w o).kid a c
 
 variable {w : Nat → World n (Cell β)} {S : Fin n → Prop} {N : Nat → Fin n → Nat} {K : Nat}
 
-theorem inside_grows (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Inside w S N K i) (i : Nat) (a : Fin n) (ha : S a) : N i a ≤ N (i + 1) a := by
-  rcases h i with h1 | ⟨_, _, _, _, _, _, _, h1, _⟩
+/-- What is needed of `Inside`. -/
+def Rises (w : Nat → World n (Cell β)) (S : Fin n → Prop) (N : Nat → Fin n → Nat) (K i : Nat) : Prop :=
+  ∃ o q x number, o ≤ K ∧ (∀ a, N (i + 1) a = N i a ∨ (N i a ≤ N (i + 1) a ∧ N (i + 1) a ≤ number + (n + 1) ∧ (w o).below x a)) ∧
+    (∃ j b, j ≤ i ∧ S b ∧ number ≤ N j b + K ∧ (w o).below b q) ∧ (w o).kid q x = true ∧ ¬ (w o).below x q
+theorem Inside.rises {i} (h : Inside w S N K i) : Rises w S N K i := by
+  obtain ⟨o, kids, p, q, x, m, ho, h1, h2, h3, h7, h8⟩ := h
+  exact ⟨o, q, x, m, ho, fun a => (raise_by h2 h1 a).imp id fun h => ⟨(raise_ok h1).1.grow a, h⟩, h3, h7, h8⟩
+
+theorem inside_grows (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Rises w S N K i) (i : Nat) (a : Fin n) (ha : S a) : N i a ≤ N (i + 1) a := by
+  rcases h i with h1 | ⟨_, _, _, _, _, h1, _⟩
   · exact Nat.le_of_eq (h1 a ha).symm
-  · exact (raise_ok h1).1.grow a
+  · exact (h1 a).elim (fun h => Nat.le_of_eq h.symm) fun h => h.1
 
 theorem inside_bounded (hw : ∀ o a c, (w o).kid a c = true → (w (o + 1)).kid a c = true)
-    (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Inside w S N K i) : ∃ B, ∀ i a, S a → N i a ≤ B := by
+    (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Rises w S N K i) : ∃ B, ∀ i a, S a → N i a ≤ B := by
   let M := ((List.finRange n).map (N 0)).sum
   have hM : ∀ a, N 0 a ≤ M := fun a => le_sum (List.mem_finRange a)
   have key : ∀ i a, S a → N i a ≤ M + (K + (n + 1)) * rank w K a := by
@@ -147,9 +155,9 @@ theorem inside_bounded (hw : ∀ o a c, (w o).kid a c = true → (w (o + 1)).kid
       | zero => exact fun a _ => Nat.le_trans (hM a) (Nat.le_add_right _ _)
       | succ i =>
         intro a ha
-        rcases h i with h1 | ⟨o, kids, p, q, x, m, ho, h1, h2, ⟨j, b, h3, h4, h5, h6⟩, h7, h8⟩
+        rcases h i with h1 | ⟨o, q, x, m, ho, h1, ⟨j, b, h3, h4, h5, h6⟩, h7, h8⟩
         · rw [h1 a ha]; exact ih i (Nat.lt_succ_self _) a ha
-        · rcases raise_by h2 h1 a with h9 | ⟨h9, h10⟩
+        · rcases h1 a with h9 | ⟨_, h9, h10⟩
           · rw [h9]; exact ih i (Nat.lt_succ_self _) a ha
           · have h11 := rank_step hw (below_trans h6 (below_cons h7 h10)) (fun h => h8 (below_trans h10 (below_trans h h6))) ho
             have h12 := ih j (Nat.lt_succ_of_le h3) b h4
@@ -175,5 +183,15 @@ theorem bounded_stops {f : Nat → Nat} (hf : ∀ i, f i ≤ f (i + 1)) {B : Nat
         obtain ⟨hj, hc⟩ := Classical.not_imp.mp hc
         exact ih j (by have := mono i j hj; have := hB j; omega)
   exact this _ 0 (Nat.le_refl _)
+
+theorem rises_end (hw : ∀ o a c, (w o).kid a c = true → (w (o + 1)).kid a c = true)
+    (h : ∀ i, (∀ a, S a → N (i + 1) a = N i a) ∨ Rises w S N K i) : ∃ i0, ∀ i, i0 ≤ i → ∀ a, S a → N i a = N i0 a := by
+  obtain ⟨B, hB⟩ := inside_bounded hw h
+  obtain ⟨i0, h1⟩ := common (n := n) (P := fun a i => S a → ∀ j, i ≤ j → N j a = N i a) fun a => by
+    by_cases ha : S a
+    · obtain ⟨i1, h2⟩ := bounded_stops (f := fun i => N i a) (fun i => inside_grows h i a ha) fun i => hB i a ha
+      exact ⟨i1, fun i hi _ j hj => (h2 j (Nat.le_trans hi hj)).trans (h2 i hi).symm⟩
+    · exact ⟨0, fun _ _ ha' => absurd ha' ha⟩
+  exact ⟨i0, fun i hi a ha => h1 a i0 (Nat.le_refl _) ha i hi⟩
 
 end KameNum
