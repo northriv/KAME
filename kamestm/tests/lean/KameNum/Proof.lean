@@ -380,7 +380,7 @@ theorem call_edit {c : Call n β} {x : Fin n} {w : World n (Cell β)} (hE : Edit
       have := Edit.link h1 h3
       cases online <;> exact this
     · cases h
-  | raise p number S live =>
+  | raise p number S live | tried y p number S live =>
     obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (hr.1 _ _ rfl)
     have h := hv
     unfold insideCode at h

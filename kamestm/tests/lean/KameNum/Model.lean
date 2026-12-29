@@ -1,6 +1,6 @@
 import KameDag.Theorems
 /-!
-# The numbers that keep cycles out (`Packet::m_number`, KAME from 65c8632df on, as of ed8d93f2e)
+# The numbers that keep cycles out (`Packet::m_number`, KAME from 65c8632df on, as of 7c1caa38e)
 
 Each packet has a number.  `insert()` lets a child in only if its number is larger than that of the parent, and
 raises it first if needed (`raiseNumber()`).  The number is in the packet, beside the list, so that the contents
@@ -48,7 +48,7 @@ inductive Res (n : Nat) where
 
 /-- `raiseNumber(tr, parent, number)` of the node `x`.  `kids` is the lists, in any order, and `N` is the numbers,
 both as the transaction sees them: those of its own packets for the nodes in its tree, and those of now for the
-others. -/
+others.  (The C++ writes the number of `x` after those below.  With no cycle, that comes to the same.) -/
 def raise (kids : Fin n → List (Fin n)) (parent : Fin n) : Nat → Nat → Fin n → (Fin n → Nat) → Res n
   | 0, _, _, _ => .deep
   | depth + 1, number, x, N =>
@@ -109,6 +109,10 @@ inductive Call (n : Nat) (β : Type) where
   | insert (path : List (Fin n)) (c : Fin n) (online : Bool) (S : Fin n → Bool) (live : Fin n → Nat)
   /-- `raiseNumber(tr, p, above, number)` of the root.  Only `insert()` does this, in a transaction inside. -/
   | raise (p : Fin n) (number : Nat) (S : Fin n → Bool) (live : Fin n → Nat)
+  /-- `raiseNumber(tr, p, above, number)` of a node `y` in the packets, in the course of an `insert()` into `p` that then threw
+  an exception, which the program has caught.  To the transaction, such an `insert()` is one `tried` for each of these that has
+  come to its end, but for those called by another one of them. -/
+  | tried (y p : Fin n) (number : Nat) (S : Fin n → Bool) (live : Fin n → Nat)
 
 /-- The same in the model `KameDag`.  `x` is the root of the transaction. -/
 def Call.ops (x : Fin n) : Call n β → List (Op n (Cell β))
@@ -117,10 +121,11 @@ def Call.ops (x : Fin n) : Call n β → List (Op n (Cell β))
   | .release path c => [⟨path, .release c⟩]
   | .insert path c online S live => [⟨path, .write S (insertCode live (dest x path) c)⟩, ⟨path, if online then .online c else .insert c⟩]
   | .raise p number S live => [⟨[], .write S (insideCode live p number x)⟩]
+  | .tried y p number S live => [⟨[], .write S (insideCode live p number y)⟩]
 
 /-- The number of a node that is not in the packets of the transaction, as this call saw it. -/
 def Call.saw : Call n β → Fin n → Option Nat
-  | .insert _ _ _ S live, a | .raise _ _ S live, a => if S a then none else some (live a)
+  | .insert _ _ _ S live, a | .raise _ _ S live, a | .tried _ _ _ S live, a => if S a then none else some (live a)
   | _, _ => none
 
 /-- The payloads that the transaction writes first (`f` of `Tx.tree`).  The numbers stay as they are. -/

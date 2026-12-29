@@ -23,7 +23,7 @@ instead (theorem 12).
 which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
 Versions up to 88d6ce369 differ from the model in one place, which is described at the end of section 1.
-`KameNum` describes KAME from ed8d93f2e on.
+`KameNum` describes KAME from 7c1caa38e on.
 
 Lean checks the proofs.  What it cannot check is
 
@@ -274,7 +274,8 @@ of the payload, and to raise it is to write to the node.  Theorem 1 therefore ho
 76. `raises_end`: a transaction raises the numbers of the nodes that it looks at a finite number of times, however often
     it fails and tries again, if nobody else changes them any more.
 78. `coded_careful`: if the transactions of a run are made of what `insert()`, `release()`, `swap()`, writing, and
-    `raiseNumber()` do (`AllCoded`), each commit treats the numbers with care (`AllCareful`).
+    `raiseNumber()` do (`AllCoded`), each commit treats the numbers with care (`AllCareful`).  This includes an `insert()`
+    that throws, and whose exception the program catches to go on.
 79. `never_cycle`: **nodes are made without children, and from there on nobody ever makes a cycle.**
 
 Hypotheses of 69 to 71: at the start, the numbers are in order, as they are while no node has a child; and `AllCareful`.
@@ -288,6 +289,7 @@ raising it, and this commits in three steps.  `insert()` does not do that.  Thes
 | `raiseNumber` in the packets of the transaction.  For a node that is not in there, it calls itself in a transaction inside; `raise` then has the number after that (`live`) | `raiseCode` |
 | `Node::insert`, up to the new entry in the list | `insertCode`, and `Call.ops` of `insert`.  The C++ compares the two numbers first; `raise` does that as well |
 | the transaction inside `raiseNumber` | `insideCode`, and `Call.ops` of `raise` |
+| an `insert()` that throws while `raiseNumber` goes down, if the program catches this and goes on: the numbers raised up to there stay | `Call.ops` of `tried` |
 | `packetSeenBy`, for a node that is not in the packets of the transaction: its number at some moment, or that in the packet that `release()` has left for it | `Saw` |
 | writing a payload, `release()`, `swap()`: the numbers stay | `setCode`, `startCode`, `Call.ops` |
 | the commit of a `SingleTransaction`, if only the list or the number has changed | `payload`, `Part` |
@@ -329,7 +331,7 @@ The hypotheses are in `Nests` (`KameNum/Nested.lean`), and this is the place to 
 | C++ | `KameNum/Nested.lean` |
 |---|---|
 | the closure given to `iterate_commit()`: a function of what the `Snapshot` shows, and of what the try sees later, outside or in nodes that it has inserted online | `Closure`, `does` |
-| no program can read `m_number` | `Blind` |
+| which nodes are inserted where does not depend on the numbers.  No program can read `m_number`, but see below | `Blind` |
 | what a `Snapshot` shows, and what the packet of a node inserted online shows | `Reads` |
 | the recursion of `raiseNumber()`: which node is raised from which, and by how much | `Way` |
 | `raiseNumber()` for a node that is not in the packets: `packetSeenBy()`, `leadsBackTo()`, `iterate_commit()` | `Raises` |
@@ -344,6 +346,10 @@ Not covered:
 - transactions, or a `Snapshot` of more than one node, that the program itself runs inside its closure.  Those can be anything.
 - a try that inserts a node online, releases a child of that, inserts the same child there again online, and then inserts
   something below that child.  `Reads` does not say what the packet of the child shows in this case.
+- code that catches the exception of `insert()`, and then inserts something else instead.  If the parent is below the node
+  only by a link that this try has released, `insert()` throws if the number of the node has to be raised, and does not
+  otherwise.  Such code can go on for ever.  An example on 8 nodes, on one thread: each try raises the numbers that make the
+  next one take the other way.  It did not end in 100,000 tries, and does in one if it takes the same way each time.
 
 **Checked by reading only:** that the rule holds for the transactions inside as well.  In the C++, one takes over the start
 time of `t` once that has tagged a node, as it does when it has to try again (priority `NORMAL` or `HIGHEST`), so that the
@@ -405,7 +411,7 @@ Left out:
 ## 4. Defects found on the way
 
 All of them are fixed.  `transaction_insert_release_test` reproduces each up to S and X on the version
-before its fix, and `transaction_insert_cycle_test` Z, AA and AB.
+before its fix, and `transaction_insert_cycle_test` Z and AA to AE.
 
 | | When | What happened | Fixed in |
 |---|---|---|---|
@@ -452,8 +458,9 @@ links, stood still for more than 20 seconds; after it, none of 1152.  Without Th
 to 4 seconds before, and none more than 0.05 seconds after.  With one parent for each node, W was not seen, even with a
 clock that made such starts common.
 
-And six are in the check for cycles.  X, Z and AA were found by reading.  `KameNum` was made after that; in its terms, AA is
-a commit that is not a `Part` (`old_commit`).  AB, AC and AD were found by comparing the hypotheses of theorems 76 and 80 with the C++.
+And seven are in the check for cycles.  X, Z and AA were found by reading.  `KameNum` was made after that; in its terms, AA is
+a commit that is not a `Part` (`old_commit`).  AB, AC and AD were found by comparing the hypotheses of theorems 76 and 80 with the C++, and AE when a remark about
+code that catches the exception of `insert()` was followed up.
 One thread is enough for all but AA:
 
 | | When | What happened | Fixed in |
@@ -464,6 +471,7 @@ One thread is enough for all but AA:
 | AB | `insert()` finds a node with too small a number, and a node below it is in the tree of the transaction as well.  Either it goes on to nodes whose numbers are large enough, or the node leads back, by a link that this attempt has released, to the one whose number it is raised from | The transaction makes itself fail at every try, and never ends.  From 65c8632df on | 7a8713dd3 |
 | AC | The same, but the way back to that node ends with the very pair that `insert()` is about to make.  With `R` → `A`, `B`, `C` and `D` → `A`: insert `D` into `C`, `B` into `A`, release `B` from `A`, and insert `C` into `B` | The same.  From 7a8713dd3 on; before, AB | 070ead3f6 |
 | AD | A transaction makes a cycle by two insertions, and releases nothing.  The first one raises a node outside, below which there is a node of its own tree.  With `R` → `A`, `B`, `C` → `A` and `D` → `B`, and the nodes made in the order `C`, `D`, `A`, `B`, `R`: insert `D` into `A`, and `C` into `B` | The second `insert()` should throw.  It does not, as it looks only below nodes whose numbers are small enough, and those in its own packets are not up to date.  The transaction makes itself fail at every try, and never ends.  From 65c8632df on | ed8d93f2e |
+| AE | `insert()` throws half way down in `raiseNumber()`, and the program catches this and commits.  With `R` → `P`, `A`, `W` and `W` → `P`: release `P` from `W`, insert `W` into `A`, release `W` from `R`, and insert `A` into `P` | The numbers of the upper nodes have been raised, and those below not: `A` has a larger one than its child `W`.  Inserting `A` into `W` is not seen to make a cycle then, and a `Snapshot` of it overflows the stack.  Seen in 070ead3f6 and later | 7c1caa38e |
 
 Up to 31a76da26, two transactions that inserted two nodes into each other at the same time could both be committed.
 This was known, and written down as a limit.  The numbers were brought in against it (65c8632df).
@@ -564,6 +572,9 @@ One thread ran 10.4 million random transactions of 2 to 9 insertions and release
 60 tries.  In 7a8713dd3, 142 of 8 million did not (AC), and in the version before that, 314 of 1.6 million (AB).
 None of these tried to make a cycle on purpose.  Of 1.8 million that did so now and then, 4 did not end with 070ead3f6 (AD).
 With ed8d93f2e all of them ended, and the results were the same otherwise.
+
+Another 1.2 million went on after an exception of `insert()`, half of the time with another insertion instead.  With ed8d93f2e,
+8 of those committed left a child with a smaller number than its parent (AE), and with 7c1caa38e none.  All ended.
 
 For 80, the hypotheses were held beside the C++ by checks put into `raiseNumber()`: which node is raised from which and by how
 much, that a transaction inside changes something if and only if the number was too small, and that everything below its root

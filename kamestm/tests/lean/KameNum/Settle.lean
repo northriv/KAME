@@ -86,7 +86,7 @@ def Bound (T : Fin n → Prop) (V₀ L : World n (Cell β)) (c : Nat) (V : World
 theorem below_refl {w : World n (Cell β)} {a : Fin n} : w.below a a := ⟨[], trivial, rfl⟩
 
 theorem Bound.call {T : Fin n → Prop} {V₀ L V : World n (Cell β)} {c x} (h : Bound T V₀ L c V) {e : Call n β}
-    (hS : match e with | .insert _ _ _ S _ => ∀ a, S a = true → T a | .raise .. => False | _ => True)
+    (hS : match e with | .insert _ _ _ S _ => ∀ a, S a = true → T a | .raise .. | .tried .. => False | _ => True)
     (hp : ∀ a b, e.pair x = some (a, b) → L.kid a b = true) : Bound T V₀ L (c + (n + 1)) (applyOps x (e.ops x) V) := by
   have mono : ∀ {V' : World n (Cell β)}, (∀ a, T a → V'.num a = V.num a) → (∀ a b, T a → V'.kid a b = true → L.kid a b = true) → Bound T V₀ L (c + (n + 1)) V' := fun h1 h2 a ha => by
     obtain ⟨_, b, h4, h5, h6⟩ := h a ha
@@ -115,7 +115,7 @@ theorem Bound.call {T : Fin n → Prop} {V₀ L V : World n (Cell β)} {c x} (h 
       · subst e; rw [upd_same] at hb; cases hb
       · rwa [upd_ne _ _ e] at hb
     · rwa [upd_ne _ _ e] at hb
-  | raise => exact hS.elim
+  | raise | tried => exact hS.elim
   | insert path d online S live =>
     have hd : L.kid (dest x path) d = true := hp _ _ rfl
     -- the list, with `d` on it
@@ -171,7 +171,7 @@ theorem Bound.call {T : Fin n → Prop} {V₀ L V : World n (Cell β)} {c x} (h 
       · cases hc
 
 theorem Bound.calls {T : Fin n → Prop} {V₀ L : World n (Cell β)} {x} : ∀ {cs : List (Call n β)} {V c}, Bound T V₀ L c V →
-    (∀ e ∈ cs, match e with | .insert _ _ _ S _ => ∀ a, S a = true → T a | .raise .. => False | _ => True) →
+    (∀ e ∈ cs, match e with | .insert _ _ _ S _ => ∀ a, S a = true → T a | .raise .. | .tried .. => False | _ => True) →
     (∀ a b, some (a, b) ∈ cs.map (Call.pair x) → L.kid a b = true) → Bound T V₀ L (c + cs.length * (n + 1)) (applyOps x (cs.flatMap (Call.ops x)) V)
   | [], V, c, h, _, _ => by rw [List.length_nil, Nat.zero_mul]; exact h
   | e :: cs, V, c, h, h1, h2 => by

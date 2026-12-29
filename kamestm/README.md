@@ -449,7 +449,10 @@ For progress also:
    If it also chooses by something else (the time, a random number), safety holds, but
    progress is not proved, as the tries could differ for ever.  `insert()` itself looks
    at more, the numbers that keep cycles out, and may raise some of them in a
-   transaction of its own.  That is part of the theorem.
+   transaction of its own.  That is part of the theorem.  **Not part of it is code that
+   catches the exception of `insert()` and then inserts something else instead**: where
+   only a link that the same try has released leads back, it depends on those numbers
+   whether `insert()` throws.  Such code can fail for ever, even on one thread.
 
 There is no bound on the time or the number of retries.
 
@@ -522,6 +525,10 @@ does what the C++ does was checked by reading, and with random transactions.
   that the transaction has released may be out of its reach until the commit
   (`NodeNotFoundError`), and if the node to insert is not below the root of the
   transaction, the old link still counts (`std::invalid_argument`).
+* The exception may be caught inside the closure.  The transaction then goes on
+  without that insertion, and can be committed (from 7c1caa38e on; before, the numbers
+  could be out of order after that, and a cycle could pass).  If the closure then
+  inserts something else, see condition 8 [above](#what-is-guaranteed-from-92-beta-on).
 
 **A projected `Snapshot` can list a shared child whose value is on another branch.**
 With `Snapshot part(parent, whole)`, `part.isUpperOf(child)` can be true even when
@@ -652,7 +659,7 @@ deterministically through the public API:
 | `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
 | `transaction_listener_test` | a `FLAG_AVOID_DUP` listener ends with the newest of the events that wait for it, in whatever order the threads talk, and hears of the next one after a registration that ran out of memory |
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
-| `transaction_insert_cycle_test` | `insert()` by several transactions that would make a cycle together, on several threads, or nested or side by side on one: one is thrown out, and the others are committed. Also a node that is moved while a leaf is inserted below it, one transaction that inserts and releases several nodes, a value that is written while its node is inserted, one thread alone, whose transaction must not make itself fail for ever, and threads that do all this at random. The other thread cuts in at every allocation in turn, as above (not built on Windows) |
+| `transaction_insert_cycle_test` | `insert()` by several transactions that would make a cycle together, on several threads, or nested or side by side on one: one is thrown out, and the others are committed. Also a node that is moved while a leaf is inserted below it, one transaction that inserts and releases several nodes, a value that is written while its node is inserted, one thread alone, whose transaction must not make itself fail for ever, an exception that is caught inside the closure, and threads that do all this at random. The other thread cuts in at every allocation in turn, as above (not built on Windows) |
 | `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
 | `transaction_nested_test` | white-box: a transaction inside the closure of another one has the start time and the priority of that, and each clears its own tags; threads that nest the same nodes in opposite orders, or in random ones, all go on, and no update is lost |

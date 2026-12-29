@@ -36,8 +36,9 @@ abbrev Closure (n : Nat) (β : Type) := (Fin n → Option (Cell β)) → (Fin n 
 def Closure.does (code : Closure n β) (x : Fin n) (q : Packet n (Cell β)) (out : Nat → Fin n → Shown n β) : Tx n (Cell β) :=
   .tree x (startCode (code (q.view x) (q.lists x) out).1) ((code (q.view x) (q.lists x) out).2.flatMap (Call.ops x))
 
-/-- A program cannot read the numbers: which nodes it inserts where, and in which order, depends on payloads and lists
-only. -/
+/-- Which nodes the program inserts where, and in which order, depends on payloads and lists only.  A program cannot read the
+numbers.  But they decide whether `insert()` throws, if it is a link released in this try that leads back.  Code that catches
+this exception, and then inserts something else, is therefore not `Blind`, and may never end. -/
 def Closure.Blind (x : Fin n) (code : Closure n β) : Prop := ∀ view view' lists out out',
   (∀ a, (view a).map Cell.val = (view' a).map Cell.val) → (∀ m a, (out m a).1.val = (out' m a).1.val ∧ (out m a).2 = (out' m a).2) →
   (code view lists out).2.map (Call.pair x) = (code view' lists out').2.map (Call.pair x)
@@ -94,7 +95,7 @@ def Raises (t : Fin k) (G : Fin k → Prop) (x : Fin n) (cs : List (Call n β)) 
   -- calls before were for them only, and none was a `raise`, which only `insert()` uses.
   ∃ (T : Fin n → Prop) (V₀ : World n (Cell β)),
     (∀ a, T a → ∃ s, Got H t b i t a s ∧ s.1.num = V₀.num a ∧ s.2 = V₀.kid a) ∧
-    (∀ e ∈ cs.take o, match e with | .insert _ _ _ S _ => ∀ a, S a = true → T a | .raise .. => False | _ => True) ∧
+    (∀ e ∈ cs.take o, match e with | .insert _ _ _ S _ => ∀ a, S a = true → T a | .raise .. | .tried .. => False | _ => True) ∧
   -- `V`: what they show now, after the calls before.
   ∃ (V : World n (Cell β)) (p : Fin n), V = applyOps x ((cs.take o).flatMap (Call.ops x)) V₀ ∧ p = dest x path ∧
   -- `raiseNumber()` has come to `z` from `q`, going no deeper than there are nodes.
@@ -127,7 +128,7 @@ structure Nests (ord : Fin n → List (Fin n)) (t : Fin k) (G : Fin k → Prop) 
         ((out m a).1.num = s.1.num ∨ ∃ i' tx', InTry H t b i' ∧ G (H.who i') ∧ H.ev i' = .commit tx')) ∧
     -- What the transactions inside commit.
     ∀ i tx', InTry H t b i → G (H.who i) → H.ev i = .commit tx' → Raises H t G x (code (q.view x) (q.lists x) out).2 b i tx'
-  /-- A program cannot read the numbers. -/
+  /-- A program does not choose by the numbers. -/
   blind : code.Blind x
   /-- The threads in `G` move only while `t` is in the middle of its code, after its `Snapshot`, … -/
   within : ∀ i, i0 ≤ i → G (H.who i) → ∃ b j tx q, i0 ≤ b ∧ InTry H t b i ∧ InTry H t b j ∧ j < i ∧ H.who j = t ∧ H.ev j = .snapshot tx q
