@@ -11,7 +11,9 @@ rem put there once, and 9.1 went out with some older than its tag.
 for %%f in (kame kame-msyspython kame-qtenv kame-msysenv) do (
     copy /Y ..\..\tools\%%f.bat ..\kame-win32\ >nul || (echo *** %%f.bat could not be copied: the release is NOT complete. & exit /b 1)
 )
-copy kame_*.qm ..\kame-win32\
+rem So does the translation: qmake deploys it on macOS and Linux only, and a build
+rem directory has it just where somebody has put it by hand.
+copy /Y ..\..\kame_*.qm ..\kame-win32\ >nul || (echo *** kame_ja.qm could not be copied: the release is NOT complete. & exit /b 1)
 xcopy /S /Y resources\* ..\kame-win32\resources\
 copy coremodules2\*.dll ..\kame-win32\coremodules2\
 copy coremodules\*.dll ..\kame-win32\coremodules\

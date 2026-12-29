@@ -22,8 +22,9 @@
   MSYS2 environment, and the Python in it, that kame.exe was linked against
   (new kame-msysenv.bat).
 - Windows: mkzip.bat takes the launchers from tools\, not the copies that lay
-  in the build directory, which were older than the tag in 9.1's zip.  It stops
-  at a missing file, another Python, or a kame.exe that still has Ruby's
+  in the build directory, which were older than the tag in 9.1's zip, and
+  kame_ja.qm from the source tree, not only where it had been put by hand.  It
+  stops at a missing file, another Python, or a kame.exe that still has Ruby's
   fclose().
 - Windows: the Python bundled for kame.bat is that of the build.  It was copied
   by hand, and kame.bat named python3.12, while a build against UCRT64 links

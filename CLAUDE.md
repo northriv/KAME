@@ -57,8 +57,9 @@ directory are disposable.
 
 **Qt discovery lives in `tools/kame-qtenv.bat`**, which `kame.bat` and
 `kame-msyspython.bat` both `call`. The `kame-` prefix is load-bearing:
-`mkzip.bat` packages a release with `copy ..\..\tools\kame*.bat`, so a plainer name would be
-absent from the zip and every launcher in it would die on its first line. Run it
+`mkzip.bat` used to package `kame*.bat`, and a plainer name was absent from the
+zip, where every launcher then died on its first line. It copies the launchers
+by name now, from `tools/`: add a new one to its list. Run it
 as `kame-qtenv.bat print` to see what it would choose without launching KAME.
 `kame.bat` calls it with `mingw`, which additionally puts Qt's sibling
 `mingw_64` kit on PATH for `libgcc_s_seh` / `api-ms-win-core-path`; that kit
