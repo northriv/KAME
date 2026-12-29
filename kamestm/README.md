@@ -487,13 +487,14 @@ it: two transactions that insert two nodes into each other at the same time.
 Neither sees the other, and both may commit.  A `Snapshot` of such a cycle
 overflows the stack.
 
-**Part of a `Snapshot` may lack a shared child.**  `Snapshot(node, shot)`, and
-`Transaction::newTransactionUsingSnapshotFor(supernode)`, which uses it, give the
-part of a larger snapshot at `node` and below.  A child that has another parent
-in the larger snapshot, outside that part, may be found only there.  Then `at()`
-and `tr[child]` throw `NodeNotFoundError`, and `shot[child]`, which is `noexcept`,
-ends the program.  No update is lost.  Read such a child from the larger
-snapshot, or take a new `Snapshot(node)`, which always has it.
+**A projected `Snapshot` can list a shared child whose value is on another branch.**
+With `Snapshot part(parent, whole)`, `part.isUpperOf(child)` can be true even when
+the child's payload is stored under another parent outside `part`. In that case,
+`part.at(child)` throws `NodeNotFoundError`, and `part[child]` terminates the program
+because it is `noexcept`. Use `whole.at(child)` to read the value at the original
+snapshot time. A fresh `Snapshot(parent)` may see a later update or removal.
+`tr.newTransactionUsingSnapshotFor(supernode)` returns the larger snapshot and uses
+the projected snapshot for `tr`, where `tr[child]` can throw `NodeNotFoundError`.
 
 **A committed `Transaction` is finished.**  Do not write through `tr[node]`
 after `tr.commit()` returned true: the payload is the live one by then.  Start
