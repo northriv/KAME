@@ -33,7 +33,8 @@
 //!     released, whose list only this transaction knows then.
 //! (6) A Transaction that is moved, that fails, or whose closure throws.
 //! (7) Threads side by side, two to four in a ring.
-//! (8) Threads that insert and release at random.
+//! (8) Threads that insert, release, and write at random.
+//! (9) A value that is written while the number of its node is raised.
 //!
 //! After each of them, the number of each child is larger than that of its parent
 //! (Packet::m_number), which excludes a cycle.  White-box (-fno-access-control).
@@ -93,6 +94,7 @@ public:
 template class Transactional::Node<LongNode>;
 using Snapshot = Transactional::Snapshot<LongNode>;
 using Transaction = Transactional::Transaction<LongNode>;
+using SingleTransaction = Transactional::SingleTransaction<LongNode, LongNode>;
 using Sp = shared_ptr<LongNode>;
 
 static int s_failures = 0;
@@ -529,6 +531,60 @@ static void ring(int n, int rounds) {
         t.join();
     printf("(7) %d threads in a ring: %d rounds\n", n, rounds);
 }
+static void write_single(const Sp &x) {
+    for(SingleTransaction tr( *x);; ++tr) {
+        ++tr[ *x].m_x;
+        if(tr.commit())
+            break;
+    }
+}
+//! (9) p gets c, which is older, while c is being written.  Until 2026-12-29 the write put the
+//! old number of c back, and x, below c, could then get p.
+static void write_while_raised() {
+    for(long v = 0; v < 2 * 2 * 2; ++v) {
+        Run run{"written while raised", 0, v, {}};
+        bool online = v & 1, single = v & 2, has_child = v & 4;
+        Sp c = run.node(), x = run.node(), p = run.node();
+        if(has_child)
+            c->insert(x);
+        bool committed;
+        if(single) {
+            SingleTransaction tr( *c);
+            tr[ *c].m_x = 7;
+            insert(p, p, c, online);
+            committed = tr.commit();
+        }
+        else {
+            Transaction tr( *c);
+            tr[ *c].m_x = 7;
+            insert(p, p, c, online);
+            committed = tr.commit();
+        }
+        run.expect("written", committed, single);
+        run.expect("value", Snapshot( *c)[ *c].m_x, single ? 7 : 0);
+        if( !has_child)
+            run.expect("x into c", insert(c, c, x, online), COMMITTED);
+        run.expect("p into x", insert(x, x, p, online), THROWN);
+    }
+    //Side by side.
+    for(long round = 0; round < 1000; ++round) {
+        Run run{"written while raised, two threads", round, 0, {}};
+        Sp c = run.node(), x = run.node(), p = run.node();
+        std::atomic<bool> go{false};
+        std::thread writer([&]{
+            while( !go);
+            for(int i = 0; i < 6; ++i)
+                write_single(c);
+        });
+        go = true;
+        insert(p, p, c, false);
+        writer.join();
+        run.expect("value", Snapshot( *c)[ *c].m_x, 6);
+        run.expect("x into c", insert(c, c, x, false), COMMITTED);
+        run.expect("p into x", insert(x, x, p, false), THROWN);
+    }
+    printf("(9) written while raised\n");
+}
 //! (8)
 static void at_random(int num_threads, int num_nodes, int rounds) {
     std::mt19937 rnd(num_nodes);
@@ -544,9 +600,15 @@ static void at_random(int num_threads, int num_nodes, int rounds) {
                 std::mt19937 rnd(seed);
                 for(int n = 0; n < 40; ++n) {
                     auto &parent = run.nodes[rnd() % num_nodes], &child = run.nodes[rnd() % num_nodes];
-                    switch(rnd() % 8) {
+                    switch(rnd() % 12) {
                     case 0:
                         children(parent);
+                        break;
+                    case 8: case 9:
+                        write_single(parent);
+                        break;
+                    case 10: case 11:
+                        parent->iterate_commit([&](Transaction &tr) { ++tr[ *parent].m_x; });
                         break;
                     case 1: case 2:
                         parent->iterate_commit_if([&](Transaction &tr) -> bool {
@@ -578,6 +640,8 @@ int main(int argc, char **argv) {
     if( !s_failures)
         for(int n = 2; n <= 4; ++n)
             ring(n, rounds);
+    if( !s_failures)
+        write_while_raised();
     if( !s_failures) {
         at_random(3, 3, rounds / 10);
         at_random(4, 8, rounds / 20);

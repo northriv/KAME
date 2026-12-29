@@ -122,10 +122,12 @@ node.iterate_commit([](Transaction<NodeA> &tr) {
 outside its own tree.  Each of these commits by itself: if the outer one is tried again,
 its code runs again with all that is inside, and what the inner ones have committed stays.
 Inside a transaction of priority `NORMAL` or `HIGHEST`, the inner ones take over its start
-time and its priority, whatever the thread's priority is by then.  Threads that nest the same
-nodes in opposite orders therefore do not wait for each other for good, as they could up to
-9.2 beta.  It also means that the inner ones go before every transaction of the same priority
-that has started after the outer one, for as long as that runs.  Keep such code short.
+time and its rank against other transactions, whatever the thread's priority is by then.
+Threads that nest the same nodes in opposite orders therefore do not wait for each other for
+good, as they could up to 9.2 beta.  It also means that the inner ones go before every
+transaction of the same priority that has started after the outer one, for as long as that
+runs.  Keep such code short.  And do not change the thread's priority in there: how the inner
+ones tag and wait follows the priority at that moment, not their rank.
 
 ## Lock-free atomic shared pointer
 
@@ -641,7 +643,7 @@ deterministically through the public API:
 | `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
 | `transaction_listener_test` | a `FLAG_AVOID_DUP` listener ends with the newest of the events that wait for it, in whatever order the threads talk, and hears of the next one after a registration that ran out of memory |
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
-| `transaction_insert_cycle_test` | `insert()` by several transactions that would make a cycle together, on several threads, or nested or side by side on one: one is thrown out, and the others are committed. Also a node that is moved while a leaf is inserted below it, one transaction that inserts and releases several nodes, and threads that do so at random. The other thread cuts in at every allocation in turn, as above (not built on Windows) |
+| `transaction_insert_cycle_test` | `insert()` by several transactions that would make a cycle together, on several threads, or nested or side by side on one: one is thrown out, and the others are committed. Also a node that is moved while a leaf is inserted below it, one transaction that inserts and releases several nodes, a value that is written while its node is inserted, and threads that do all this at random. The other thread cuts in at every allocation in turn, as above (not built on Windows) |
 | `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
 | `transaction_nested_test` | white-box: a transaction inside the closure of another one has the start time and the priority of that, and each clears its own tags; threads that nest the same nodes in opposite orders, or in random ones, all go on, and no update is lost |

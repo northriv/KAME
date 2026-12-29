@@ -3406,8 +3406,11 @@ Node<XN>::commit(Transaction<XN> &tr) {
             if(scope->packet() != tr.m_oldpacket) {
                 if( !tr.isMultiNodal() && (scope->packet()->payload() == tr.m_oldpacket->payload())) {
                     //Single-node mode, the payload in the snapshot is unchanged.
+                    //All but the payload is that of now.  With the number of the snapshot,
+                    //which insert() may have raised since, a cycle could be made.
                     tr.m_packet->subpackets() = scope->packet()->subpackets();
                     tr.m_packet->m_missing = scope->packet()->missing();
+                    tr.m_packet->m_number = scope->packet()->m_number;
                 }
                 else {
                     STRICT_TEST(s_serial_abandoned = tr.m_serial);
