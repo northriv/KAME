@@ -1560,6 +1560,7 @@ Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, const Node &above
         std::unordered_set<const Node *> seen;
         if(leadsBackTo(above, tr, seen))
             below_until_commit();
+        typename Snapshot<XN>::LendStamp lend(tr);
         iterate_commit([&](Transaction<XN> &tr_here) { raiseNumber(tr_here, parent, above, number); });
         return;
     }

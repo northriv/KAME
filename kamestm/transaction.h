@@ -2179,6 +2179,23 @@ public:
         return held;
     }
 
+    //! While this exists, a transaction inside \a outer takes the stamp of that
+    //! even if \a outer has not tagged any Linkage (an older transaction may have
+    //! been there).  For those that insert() starts: \a outer cannot go on
+    //! before they end, so they must be as old as it is.  \sa inherit_stamp().
+    struct LendStamp {
+        explicit LendStamp(const Snapshot &outer) noexcept
+            : m_held(( *detail::s_held_tags)[ !Node<XN>::NegotiationCounter::stamp_is_lowprio(outer.m_started_time)]) {
+            if(m_held.count++ <= 0)
+                m_held.stamp = outer.m_started_time;
+        }
+        ~LendStamp() { --m_held.count; }
+        LendStamp(const LendStamp &) = delete;
+        LendStamp &operator=(const LendStamp &) = delete;
+    private:
+        detail::HeldTags &m_held;
+    };
+
     //! Whether this transaction stamps every Linkage before it looks at it.
     //! \sa KAME_STM_CLAIM_ALL_RETRIES.
     bool claims_all() const noexcept {

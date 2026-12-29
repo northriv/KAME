@@ -1448,7 +1448,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
     auto &started_time = snap.m_started_time;
     const auto &held_tags = *detail::s_held_tags;
     // Whether a transaction around this one has tags that others may wait for
-    // without end.
+    // without end (or lends us its stamp, \sa Snapshot::LendStamp).
     const bool nested = held_tags[1].count
         > (int)( !snap.m_tagged_linkages.empty() && !NegotiationCounter::stamp_is_lowprio(started_time));
     // Time from the start of the Tx with \a stamp to ours; we wait if it is > 0.

@@ -351,7 +351,8 @@ namespace detail {
     struct STxNestTag;
     DECLSPEC_KAME extern XThreadLocal<int, STxNestTag> s_tx_nest;
 
-    //! The Transactions and Snapshots of this thread that have tagged a Linkage:
+    //! The Transactions and Snapshots of this thread that have tagged a Linkage
+    //! (and those that lend their stamp, \sa Snapshot::LendStamp):
     //! [1] those of NORMAL and HIGHEST, whose privilege never expires, [0] the others.
     struct HeldTags {
         int64_t stamp = 0;  //!< of the first of them.  Those in [1] all have it.
