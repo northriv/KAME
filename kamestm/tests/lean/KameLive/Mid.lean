@@ -108,8 +108,8 @@ theorem commit_own_stops {tx : Tx n α} {goal} (hA : Aft ord t w tx goal) {L : L
         rw [hc, hpc]; simp only [step]; rw [hq]; exact ite_eq_right h)) tick_pc
   | single x f =>
     have hq : (L.mem.link x).content = .own q := hq
-    by_cases h : q.val = old.val
-    · exact stops_last (next_eq hne (m' := L.mem.set x (.own (q.setVal (f old.val)))) (pc' := .idle) (e := .commit (.single x f)) (by
+    by_cases h : f.same q.val old.val = true
+    · exact stops_last (next_eq hne (m' := L.mem.set x (.own (q.setVal (f.write q.val old.val)))) (pc' := .idle) (e := .commit (.single x f)) (by
         rw [hc, hpc]; simp only [step]; rw [hq]; exact ite_eq_left h)) tick_pc
     · exact stops_last (next_eq hne (m' := L.mem) (pc' := .idle) (e := .silent) (by
         rw [hc, hpc]; simp only [step]; rw [hq]; exact ite_eq_right h)) tick_pc

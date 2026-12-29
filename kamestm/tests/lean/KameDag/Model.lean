@@ -216,13 +216,32 @@ structure Op (n : Nat) (α : Type) where
   path : List (Fin n)
   act : Act n α
 
+/-- What a `SingleTransaction` does with the contents `α` of its node.  In the C++ a packet has more beside the list
+than the payload: the number of the node (`m_number`, from 65c8632df on; see `KameNum`).  `α` is all of that. -/
+structure Part (α : Type) where
+  /-- The test before the CAS: is the payload in the packet of now, `now`, the one in the snapshot, `old`? -/
+  same (now old : α) : Bool
+  /-- What is written then.  The payload is made from that in the snapshot; all the rest is that of now. -/
+  write (now old : α) : α
+  refl : ∀ a, same a a = true
+  /-- If the payload is as it was, nothing else that was in the snapshot matters.  In 65c8632df this did not hold: the
+  number was that of the snapshot. -/
+  ok : ∀ now old, same now old = true → write now old = write now now
+
+/-- If there is nothing but the payload. -/
+def Part.all {α : Type} [DecidableEq α] (f : α → α) : Part α where
+  same now old := now = old
+  write _ old := f old
+  refl _ := by simp
+  ok _ _ h := by simp only [decide_eq_true_eq] at h; rw [h]
+
 /-- A transaction.  It may write any function of what it reads. -/
 inductive Tx (n : Nat) (α : Type) where
   /-- `Transaction`: reads the subtree of `x` (`none` outside it), writes the values of `f` to all of its
   nodes, and then does `ops` in order. -/
   | tree (x : Fin n) (f : (Fin n → Option α) → Fin n → α) (ops : List (Op n α))
   /-- `SingleTransaction` (`trans(x)`): reads and writes the payload of `x` alone. -/
-  | single (x : Fin n) (f : α → α)
+  | single (x : Fin n) (f : Part α)
 
 def Tx.node {n α} : Tx n α → Fin n
   | .tree x _ _ => x
@@ -741,8 +760,8 @@ def step (m : Mem n α) : Pc n α → Choice n α → Option (Mem n α × Pc n �
   | .commit (.single x f) old next goal, .ok =>
       match (m.link x).content with
       | .own q =>
-          if q.val = old.val then                         -- the payload is as it was
-            some (m.set x (.own (q.setVal (f old.val))), .idle, .commit (.single x f))
+          if f.same q.val old.val then                    -- the payload is as it was
+            some (m.set x (.own (q.setVal (f.write q.val old.val))), .idle, .commit (.single x f))
           else some (m, .idle, .silent)
       | .ref _ _ => some (m, .climb (.commit (.single x f) old next goal) [(x, m.link x)], .silent)
   -- Ends without a commit (as when only a snapshot was wanted).

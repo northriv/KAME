@@ -247,7 +247,7 @@ def Lost (m : Mem n α) : Pc n α → Choice n α → Prop
   | _, .fail => True
   -- commit, also in the middle: the packet of the root is not that of the `Snapshot`.  `SingleTransaction` compares only the payload
   | .commit (.tree x _ _) old _ _, .ok => (m.link x).content ≠ .own old
-  | .commit (.single x _) old _ _, .ok => ∀ q, (m.link x).content = .own q → q.val ≠ old.val
+  | .commit (.single x f) old _ _, .ok => ∀ q, (m.link x).content = .own q → ¬ f.same q.val old.val
   | .check (.commit ..) _ _ _, .ok => True               -- the root was bundled in a parent
   -- `release()`: the child is no longer in the parent as it was; or it was replaced before its packet was left with it
   | .release tx old _ path c keep _, .ok => (∃ s, old.slot path c = .pkt s) ∧ (m.link c).content.inside (dest tx.node path) keep ≠ true

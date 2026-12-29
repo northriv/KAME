@@ -1,10 +1,11 @@
 # A Lean proof of bundle, unbundle, commit, `insert()` and `release()`
 
-Three models of the STM in Lean 4, written from `kamestm/transaction_impl.h`, with proofs about them:
+Four models of the STM in Lean 4, written from `kamestm/transaction_impl.h`, with proofs about them:
 
 - `KameDag/`: no update is lost, and every snapshot is consistent (safety),
 - `KameLive/`: every transaction ends, with a commit or an exception (liveness),
-- `KameOwn/`: a transaction writes only to its own copies.
+- `KameOwn/`: a transaction writes only to its own copies,
+- `KameNum/`: `insert()` never makes a cycle, whatever is inserted at the same time.
 
 The proofs have no limit on
 
@@ -22,6 +23,7 @@ instead (theorem 12).
 which conditions.  Earlier versions have the defects listed in section 4.
 Inserting a node twice into the same parent is an exception in the model, and in KAME from 685d53f86 on.
 Versions up to 88d6ce369 differ from the model in one place, which is described at the end of section 1.
+`KameNum` describes KAME from bd8fbe3ba on.
 
 Lean checks the proofs.  What it cannot check is
 
@@ -32,9 +34,10 @@ That is for a person to do, and this file is meant to help.
 
 | | Beside the C++ | Then | The rest is the proof |
 |---|---|---|---|
-| Safety | `KameDag/Model.lean` (850 lines) | `KameDag/Spec.lean` (70 lines), the statements in `KameDag/Theorems.lean`, and in `KameDag/Paper.lean` for the invariants of the paper | 5,000 lines |
+| Safety | `KameDag/Model.lean` (870 lines) | `KameDag/Spec.lean` (70 lines), the statements in `KameDag/Theorems.lean`, and in `KameDag/Paper.lean` for the invariants of the paper | 5,000 lines |
 | Liveness | `hit`, `isMine`, `choose`, `collided` and `tick` in `KameLive/Model.lean` (110 lines) | the words for the theorems in the same file (165 lines), and the statements in `KameLive/Theorems.lean` | 10,500 lines; [`KameLive/PROOF.md`](KameLive/PROOF.md) has the outline |
 | Own copies | `Act` in `KameOwn/Model.lean` (85 lines) | the statements in `KameOwn/Theorems.lean`, and the last one in `KameDag/Own.lean` | 1,700 lines |
+| No cycle | `payload`, `raise` and `Edit` in `KameNum/Model.lean` (100 lines) | the statements in `KameNum/Theorems.lean` | 300 lines |
 
 There is no need to read the proofs.
 
@@ -46,7 +49,8 @@ CAS may fail even if nothing has changed.
 - The `Linkage` of each node points to a `PacketWrapper`, which either has the node's own packet
   (`hasPriority()`) or says that the packet is in a parent (`bundledBy()`).
 - A packet has the payload, the flag `missing`, and a slot for each child: the packet of the child, or
-  null.  While `missing` is set, the packets in the slots may be old.
+  null.  While `missing` is set, the packets in the slots may be old.  The number of the node (`m_number`) is
+  taken as a part of the payload here; `KameNum` tells the two apart.
 - A node with several parents has its packet in the slot of one of them.  The others have null.
 - After `release()`, the packet of the node is in its own wrapper, which still names the old parent.  In the
   middle of an online insertion it is there too, and the wrapper names the parent to be.
@@ -61,7 +65,7 @@ CAS may fail even if nothing has changed.
 | Phase 3 | For each child that is as it was when collected, a CAS makes its wrapper say that the packet is in the parent.  With a null slot, the wrapper is only replaced with an equal one | Phase 3 | `phase3` with `child` |
 | Phase 4 | A CAS clears `missing` if every node of a null slot, at any depth, has its packet elsewhere inside | Phase 4, `allSubReachable` | `phase3`, `Packet.gate` |
 | Handing on | An inner `bundle()` with a child that is `missing` or not there may finish still `missing` | `is_bundle_root`, Phase 4 | `phase3` with `leave` |
-| Commit | A CAS writes the new packet if the old one is as it was at the snapshot.  `trans(node)` compares the payload alone | `Node::commit` | `commit` |
+| Commit | A CAS writes the new packet if the old one is as it was at the snapshot.  `trans(node)` compares the payload alone, and takes the rest from the packet of now | `Node::commit` | `commit`, `Part` |
 | Walking up | From a node that is in a parent, up to one that has its own packet | `walkUpChainImpl` | `climb` |
 | Checking | On the way back down, check that each wrapper is as it was read, and find the packet | `walkUpChainImpl`, `snapshotForUnbundle` | `check` |
 | Taking out | From the top down, a CAS makes each node on the way `missing`, with its own packet; the last CAS is on the node itself | `Node::unbundle` | `unbundle` |
@@ -195,7 +199,7 @@ here.  The second listed the exceptions, and missed two cases, both after a step
 an online insertion (`.collide`).  That took nothing from the theorems.  As far as can be told from the code, no run of
 the C++ gets to these two.
 
-Hypotheses: the shape has no cycle; the C++ lists every child; and a CAS does not fail if the wrapper is the
+Hypotheses: the shape has no cycle (theorem 71); the C++ lists every child; and a CAS does not fail if the wrapper is the
 expected one.  In 11 to 13, the transaction does not try to insert online its own root or a node above it
 (`Sound`); the C++ throws an exception for that, which the model does not have.  It also makes the same insertions,
 releases and writes at every try (section 3, "Left out").  In 10 to 12, `t` moves again
@@ -234,7 +238,39 @@ These are all the places where the C++ writes in place:
 | `commit()` of a `SingleTransaction` | The packet, which gets the present list | `adopt` |
 | `bundle()`, `unbundle()`, commits in the middle | Only what they have just made, whatever the serial | `make` |
 
-**Not said by any of the three:** how long anything takes, or that the C++ program is correct.
+### No cycle (`KameNum`)
+
+Each packet has a number (`m_number`), and that of a child is larger than that of its parent.  `insert()` compares the
+two, and raises the number of the child first if needed (`raiseNumber()`).  In terms of `KameDag`, the number is a part
+of the payload, and to raise it is to write to the node.  Theorem 1 therefore holds for the numbers as well.
+
+69. `number_grows`: the number of a node never decreases.
+70. `child_larger`: at any time, the number in the current packet of a child is larger than that in the current packet
+    of its parent.
+71. `no_cycle`: so there is no cycle at any time.  This is the hypothesis "the shape has no cycle" of theorems 6 to 13.
+72. `single_careful`: a value written by a `SingleTransaction` leaves the numbers as they are now.
+73. `insert_right`: if nothing is changed by others meanwhile, `insert()` throws if and only if there would be a cycle.
+    If the number of the child is the larger one already, the parent is not below it, and there is no need to look.
+    `raiseNumber()` ends, and leaves the numbers in order.
+
+Hypotheses of 69 to 71: at the start, the numbers are in order, as they are while no node has a child; and each commit
+writes what the C++ does with the numbers (`AllCareful`).  These are the places to compare:
+
+| C++ | Model |
+|---|---|
+| `Node::raiseNumber` | `raise`.  For a node outside the tree of the transaction, the C++ calls itself in a transaction of its own; `raise` then has the number after that |
+| `raiseNumber` as a part of a transaction | `Edit.raise` |
+| the comparison in `Node::insert`, and the new entry in the list | `Edit.link` |
+| `release()`, and all that leaves the shape as it is | `Edit.unlink` |
+| the commit of a `SingleTransaction`, if only the list or the number has changed | `payload`, `Part` |
+
+A number that `insert()` has read outside its tree may be an old one by the time of the commit.  This does no harm, as
+it can only have grown (69).  It is `Seen` in the model.
+
+**Not proved:** that two transactions which raise the numbers of each other in turn come to an end.  The negotiation is
+there for that; `transaction_insert_cycle_test` tests it.
+
+**Not said by any of the four:** how long anything takes, or that the C++ program is correct.
 
 ## 3. Where the models and the C++ differ
 
@@ -275,10 +311,9 @@ Taken for granted.  If one of these fails, the theorems do not apply:
 Left out:
 
 - the order of children (`swap()` only sets `missing`), and the destruction of nodes,
-- cycles.  The model does not forbid them.  In the C++, `insert()` throws an exception instead of making one,
-  which for the model is a transaction that ends without a commit.  It relies on a number in each packet
-  (`Packet::m_number`), larger than that of the parent.  To raise it takes a commit that changes no value.
-  The numbers are not in the model; `transaction_insert_cycle_test` tests them,
+- the exception of `insert()` where there would be a cycle.  `KameDag` allows cycles, and `KameNum` shows that the C++
+  does not make them.  For the models, a transaction with this exception is one that ends without a commit.  So is
+  each transaction that raises a number and fails, or is run inside another one,
 - transactions inside the code of others: in the model a thread runs one at a time.  `transaction_nested_test` tests them,
 - progress of a transaction that looks at what it reads to choose what to insert or release.  In the model the list of
   insertions, releases and writes (`Tx.tree`) is fixed when the transaction starts; only the values written may depend
@@ -288,8 +323,8 @@ Left out:
 
 ## 4. Defects found on the way
 
-All of them are fixed.  `transaction_insert_release_test` reproduces each but W and Y on the version
-before its fix.
+All of them are fixed.  `transaction_insert_release_test` reproduces each up to S and X on the version
+before its fix, and `transaction_insert_cycle_test` Z and AA.
 
 | | When | What happened | Fixed in |
 |---|---|---|---|
@@ -336,11 +371,17 @@ links, stood still for more than 20 seconds; after it, none of 1152.  Without Th
 to 4 seconds before, and none more than 0.05 seconds after.  With one parent for each node, W was not seen, even with a
 clock that made such starts common.
 
-And one is in the check for cycles, which the models leave out too.  It was found by reading.  One thread is enough:
+And three are in the check for cycles.  They were found by reading.  `KameNum` was made after that; in its terms, AA is
+a commit that is not a `Part` (`old_commit`).  One thread is enough for X and Z:
 
 | | When | What happened | Fixed in |
 |---|---|---|---|
 | X | A transaction from `R` inserts `A` into `M`, and then `V` into `A`, where `M` is a child of both `R` and `V`, and `V` has the packet of `M` | `insert()` throws only in the next attempt, as this one cannot commit.  A third `insert()` in the same attempt can overflow the stack | 3309af66b |
+| Z | A transaction inserts `C` into `B`, releases `B` from `A`, and inserts `B` into `C` | No exception.  If it commits, there is a cycle, and a `Snapshot` of it overflows the stack | 65c8632df |
+| AA | A `SingleTransaction` writes to a node, and before its commit `insert()` raises the number of that node | The commit puts the old number back.  From there on, insertions that make a cycle can pass.  In 65c8632df only | bd8fbe3ba |
+
+Up to 31a76da26, two transactions that inserted two nodes into each other at the same time could both be committed.
+This was known, and written down as a limit.  The numbers were brought in against it (65c8632df).
 
 And one is in a constructor that the models leave out.  `transaction_reanchor_test` reproduces it; one thread is enough:
 
@@ -416,8 +457,14 @@ Theorem 2 rests on the proof alone.
 such as writing without looking at the serial or using a serial twice, 12 of 13 variants do.  The one that does
 not only keeps a packet that is not used any more.
 
+**Numbers.**  In 35,907 random graphs with 2 to 10 nodes, one `insert()` of the C++ and `raise` gave the same: the same
+numbers for all nodes, or the exception, or no need to look.  In 14,635 of them it was the exception.  In ten variants
+of the model, each with one rule changed, such as raising a child to the number of its parent and not to one more, or
+writing the number of the snapshot (AA), the proof fails.
+
 **A second checker.**  `nanoda`, a checker for Lean proofs written separately from Lean, accepts the proofs with
-the same three axioms.
+the same three axioms.  It was not run again after 2026-12-28: `KameNum`, and the change of `commit` in `KameDag` that
+came with it (`Part`), are checked by Lean alone.
 
 ## 6. Running it
 

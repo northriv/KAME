@@ -107,7 +107,7 @@ def Op.isPlusOne (op : Op n Nat) : Prop := match op.act with
   | _ => True
 def Tx.isPlusOne : Tx n Nat → Prop
   | .tree _ f ops => (∀ view d u, view d = some u → f view d = u + 1) ∧ ∀ op ∈ ops, op.isPlusOne
-  | .single _ f => ∀ u, f u = u + 1
+  | .single _ f => ∀ u, f.write u u = u + 1
 /-- Does `op` write to `a`? -/
 def Op.writes (a : Fin n) (op : Op n Nat) : Bool := match op.act with | .write S _ => S a | _ => false
 open Classical in
