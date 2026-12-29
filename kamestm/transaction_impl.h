@@ -76,6 +76,7 @@ namespace detail {
 // dllimport, which is what `detail::tls_storage()` uses as the slot key.
 // (See threadlocal.h for the type-erased dispatcher design.)
 DECLSPEC_KAME XThreadLocal<int, STxNestTag>     s_tx_nest;
+DECLSPEC_KAME XThreadLocal<std::array<HeldTags, 2>, SHeldTagsTag> s_held_tags;
 DECLSPEC_KAME std::atomic<diag_counter_t>       g_priv_strips{0};
 
 // Rule 0c counter: thread-local tally, folded into the global at thread exit.
@@ -1382,6 +1383,10 @@ Node<XN>::Node() : m_link(make_local_shared<Linkage>()) {
     *stl_funcPayloadCreator = nullptr;
 #endif
     packet->m_payload = creator( *this);
+    //The clock may not have moved since the last node.
+    auto &last = detail::tls_serial->last_number;
+    last = std::max(last + 1, (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count());
+    packet->m_number = last;
 }
 template <class XN>
 Node<XN>::~Node() {
@@ -1422,20 +1427,31 @@ private:
 
 //=============================================================================
 // leadsTo() — would inserting this node below target make a cycle?
+// raiseNumber() — keeps the numbers in order, so that nobody makes one.
 //
-// A cycle can only come from an insert() of a node that has the parent below
-// it, so insert() walks down from the node.  There is usually nothing to walk:
-// a new node has no children, or its own few.
+// The number of each child is larger than that of its parent: hence there is no
+// cycle, whatever is inserted at the same time.  insert() compares the two.  The
+// number is in the packet, so that the commitment fails if that of the parent
+// has been raised since; and that of the child never decreases.
+//
+// Only if the child has the smaller one, insert() looks for the parent below the
+// child, and then raises the number of the child and of those below, as far as
+// needed.  Two transactions that insert two nodes into each other raise the
+// numbers in turn, and make each other fail, until one of them, by its age, is
+// let through.  The other one then finds its parent below its child.
+//
+// The nodes in the tree of the transaction get their numbers by its commitment,
+// all others at once, by a transaction of their own.  This is why such a node must
+// not have the parent below it in the live tree, even if the transaction has
+// released a link between.
 //
 // The lists are those the transaction sees.  Its own packets differ from the
 // live ones only where it has changed a list, and every packet from its root to
 // such a list is `missing`: changedPacket() looks nowhere else, as a scan of the
 // whole tree (forwardLookup()) for each node would be slow from a large root.
+// Or else in what release() has taken out of there (Transaction::m_list_changes).
 // That holds for every node on the way, also below a packet that is complete: a
 // node of several parents may be there as it was before this transaction.
-//
-// Two transactions that insert two nodes into each other at the same time do
-// not see each other, and both may commit.
 //=============================================================================
 template <class XN>
 const typename Node<XN>::Packet *
@@ -1452,10 +1468,29 @@ Node<XN>::changedPacket(const Packet &packet) const noexcept {
     return nullptr;
 }
 template <class XN>
+const typename Node<XN>::Packet &
+Node<XN>::packetSeenBy(const Transaction<XN> &tr, local_shared_ptr<Packet> &live) const {
+    if(auto *changed = changedPacket( *tr.m_packet))
+        return *changed;
+    for(auto i = tr.m_list_changes.size(); i > 0; --i) {
+        if(auto &released = tr.m_list_changes[i - 1].packet)
+            if(auto *changed = changedPacket( *released))
+                return *changed;
+    }
+    {
+        scoped_atomic_view<PacketWrapper> wrapper( *m_link);
+        if(wrapper && wrapper->hasPriority()) //as a new node.
+            live = wrapper->packet();
+    }
+    if( !live)
+        live = Snapshot<XN>( *this, false).m_packet; //This node only: nothing is bundled.
+    return *live;
+}
+template <class XN>
 bool
-Node<XN>::leadsTo(const Packet &packet, const Node &target, const Packet &trpacket,
+Node<XN>::leadsTo(const Packet &packet, const Node &target, uint64_t number, const Transaction<XN> &tr,
     std::unordered_set<const Node *> &seen) {
-    if(packet.size() && !seen.insert( &packet.node()).second)
+    if((packet.m_number > number) || (packet.size() && !seen.insert( &packet.node()).second))
         return false;
     for(int i = 0; i < packet.size(); ++i) {
         const Node &child( *( *packet.subnodes())[i]);
@@ -1463,33 +1498,44 @@ Node<XN>::leadsTo(const Packet &packet, const Node &target, const Packet &trpack
         if(subpacket && !packet.missing()) {
             if( &child == &target)
                 return true;
-            auto *changed = child.changedPacket(trpacket);
-            if(leadsTo(changed ? *changed : *subpacket, target, trpacket, seen))
+            auto *changed = child.changedPacket( *tr.m_packet);
+            if(leadsTo(changed ? *changed : *subpacket, target, number, tr, seen))
                 return true;
         }
-        else if(child.leadsTo(target, trpacket, seen))
+        else if(child.leadsTo(target, number, tr, seen))
             return true;
     }
     return false;
 }
 template <class XN>
 bool
-Node<XN>::leadsTo(const Node &target, const Packet &trpacket, std::unordered_set<const Node *> &seen) const {
+Node<XN>::leadsTo(const Node &target, uint64_t number, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const {
     if(this == &target)
         return true;
     if(seen.count(this))
         return false;
-    if(auto *changed = changedPacket(trpacket))
-        return leadsTo( *changed, target, trpacket, seen);
-    local_shared_ptr<Packet> packet;
-    {
-        scoped_atomic_view<PacketWrapper> wrapper( *m_link);
-        if(wrapper && wrapper->hasPriority()) //as a new node.
-            packet = wrapper->packet();
+    local_shared_ptr<Packet> live;
+    return leadsTo(packetSeenBy(tr, live), target, number, tr, seen);
+}
+template <class XN>
+void
+Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, uint64_t number) {
+    if(this == &parent)
+        throw std::invalid_argument("insert(): this parent is below the node, at least until this transaction is committed.");
+    auto in_tree = [&](bool copy) -> local_shared_ptr<Packet> * {
+        return reverseLookup(tr.m_packet, copy, tr.m_serial, false, nullptr);
+    };
+    auto *found = in_tree(false);
+    if( !found) {
+        iterate_commit([&](Transaction<XN> &tr_here) { raiseNumber(tr_here, parent, number); });
+        return;
     }
-    if( !packet)
-        packet = Snapshot<XN>( *this, false).m_packet; //This node only: nothing is bundled.
-    return leadsTo( *packet, target, trpacket, seen);
+    if(( *found)->m_number > number)
+        return;
+    local_shared_ptr<Packet> packet = *in_tree(true);
+    packet->m_number = ++number;
+    for(int i = 0; i < packet->size(); ++i)
+        ( *packet->subnodes())[i]->raiseNumber(tr, parent, number);
 }
 
 //=============================================================================
@@ -1516,9 +1562,16 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
     ScopedLookupMemoInvalidate<XN> _memo_guard(tr);
     //In a cycle bundle() would go around until the stack ends.
     {
-        std::unordered_set<const Node *> seen;
-        if(var->leadsTo( *this, *tr.m_packet, seen))
-            throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
+        auto *here = reverseLookup(tr.m_packet, true, tr.m_serial, true, nullptr);
+        const uint64_t number = here ? ( *here)->m_number : ~uint64_t(0) >> 1;
+        local_shared_ptr<Packet> live;
+        if(var->packetSeenBy(tr, live).m_number <= number) {
+            std::unordered_set<const Node *> seen;
+            if(var->leadsTo( *this, number, tr, seen))
+                throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
+            if(here)
+                var->raiseNumber(tr, *this, number);
+        }
     }
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
     //Two slots for the same linkage could never be bundled: a Snapshot would not end.
@@ -1543,7 +1596,7 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
     auto is_in_transaction = [&]() -> bool {
         if(tr.hasInsertedOnline( *this, *var))
             return true; //and released it.
-        tr.m_inserted_online.emplace_back(m_link, var->m_link);
+        tr.m_list_changes.push_back({m_link, var->m_link, {}});
         tr.claim_to_look(var->m_link);
         {
             scoped_atomic_view<PacketWrapper> wrapper( *var->m_link);
@@ -1711,6 +1764,7 @@ Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
                     newsubwrapper = make_local_shared<PacketWrapper>(m_link, idx, SerialGenerator::SERIAL_NULL);
                     newsubwrapper->packet() = *pit;
                 }
+                tr.m_list_changes.push_back({m_link, var->m_link, *pit});
             }
             pit = packet->subpackets()->erase(pit);
             nit = packet->subnodes()->erase(nit);
@@ -3352,8 +3406,11 @@ Node<XN>::commit(Transaction<XN> &tr) {
             if(scope->packet() != tr.m_oldpacket) {
                 if( !tr.isMultiNodal() && (scope->packet()->payload() == tr.m_oldpacket->payload())) {
                     //Single-node mode, the payload in the snapshot is unchanged.
+                    //All but the payload is that of now.  With the number of the snapshot,
+                    //which insert() may have raised since, a cycle could be made.
                     tr.m_packet->subpackets() = scope->packet()->subpackets();
                     tr.m_packet->m_missing = scope->packet()->missing();
+                    tr.m_packet->m_number = scope->packet()->m_number;
                 }
                 else {
                     STRICT_TEST(s_serial_abandoned = tr.m_serial);

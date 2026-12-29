@@ -175,7 +175,8 @@ if(NOT KAMESTM_HAVE_LOCKFREE_64)
         transaction_highest_older_wins_test
         transaction_priv_expiry_test
         transaction_global_privilege_test
-        transaction_claim_all_test)
+        transaction_claim_all_test
+        transaction_nested_test)
     # These carry 64-bit atomics of their OWN (latency sums, per-thread
     # progress counters) and so do not even link here.  Left as-is on purpose:
     # a bench legitimately wants a 64-bit tally, the same call already made for
@@ -216,6 +217,7 @@ set(kamestm_test_names
     transaction_reanchor_test
     transaction_move_test
     transaction_same_start_test
+    transaction_nested_test
     transaction_global_privilege_test
     transaction_once_test
     transaction_listener_test
@@ -237,7 +239,7 @@ set(kamestm_test_names
 # test.
 if(NOT WIN32)
     list(APPEND kamestm_test_names transaction_insert_release_test
-        transaction_claim_all_test)
+        transaction_insert_cycle_test transaction_claim_all_test)
 endif()
 
 if(NOT KAMESTM_HAVE_LOCKFREE_64)
@@ -413,6 +415,13 @@ target_compile_options(transaction_move_test PRIVATE -fno-access-control)
 add_test(NAME transaction_same_start_test COMMAND transaction_same_start_test)
 target_compile_options(transaction_same_start_test PRIVATE -fno-access-control)
 
+# Transactions inside the closures of others, in opposite orders on several threads, go on:
+# the inner one has the start time of the outer one.  White-box: it looks at the stamps.
+if(TARGET transaction_nested_test)
+    add_test(NAME transaction_nested_test COMMAND transaction_nested_test)
+    target_compile_options(transaction_nested_test PRIVATE -fno-access-control)
+endif()
+
 # With one privilege slot for all the nodes (not the default), whoever took it
 # gives it back.  White-box: privilege cannot be had at will.
 if(TARGET transaction_global_privilege_test)
@@ -436,6 +445,13 @@ add_test(NAME transaction_listener_test COMMAND transaction_listener_test)
 if(TARGET transaction_insert_release_test)
     add_test(NAME transaction_insert_release_test COMMAND transaction_insert_release_test)
     target_compile_options(transaction_insert_release_test PRIVATE -fno-access-control)
+endif()
+
+# insert() by several transactions that would make a cycle together: one is thrown
+# out, the others are committed.  White-box: it looks at the numbers of the nodes.
+if(TARGET transaction_insert_cycle_test)
+    add_test(NAME transaction_insert_cycle_test COMMAND transaction_insert_cycle_test)
+    target_compile_options(transaction_insert_cycle_test PRIVATE -fno-access-control)
 endif()
 
 # A transaction into which another thread cuts each time ends: after many

@@ -15,7 +15,7 @@ variable {n k : Nat} {α : Type}
 def Tx.Pure (bad : α → Prop) : Tx n α → Prop
   | .tree _ f ops => (∀ u, (∀ d v, u d = some v → ¬ bad v) → ∀ d, (u d).isSome → ¬ bad (f u d)) ∧
       ∀ op ∈ ops, ∀ S g, op.act = .write S g → ∀ u, (∀ d v, u d = some v → ¬ bad v) → ∀ d, S d = true → ¬ bad (g u d)
-  | .single _ f => ∀ v, ¬ bad v → ¬ bad (f v)
+  | .single _ f => ∀ v, ¬ bad v → ¬ bad (f.write v v)
 
 /-- Neither `q` nor any packet inside it has a `bad` value. -/
 def Packet.Free (bad : α → Prop) (q : Packet n α) : Prop := ∀ l r, q.get l = some r → ¬ bad r.val

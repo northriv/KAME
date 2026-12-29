@@ -46,7 +46,7 @@ open Classical in
 noncomputable def World.apply (w : World n α) : Tx n α → World n α
   | .tree x f ops =>
       applyOps x ops { w with val := fun d => if w.below x d then f (w.view x) d else w.val d }
-  | .single x f => { w with val := upd w.val x (f (w.val x)) }
+  | .single x f => { w with val := upd w.val x (f.write (w.val x) (w.val x)) }
 
 /-! ## A whole run -/
 

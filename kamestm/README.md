@@ -118,6 +118,17 @@ node.iterate_commit([](Transaction<NodeA> &tr) {
 >
 > The hard-link case is formally modelled in `tests/tlaplus/BundleUnbundle_hardlink_*.tla` (seven topology/pattern variants, incl. the conditional nested-sub-bundle gate-scope model); see `tests/VERIFICATION.md` §5.
 
+**Transactions inside a closure.**  The code of a transaction may run others, on nodes
+outside its own tree.  Each of these commits by itself: if the outer one is tried again,
+its code runs again with all that is inside, and what the inner ones have committed stays.
+Inside a transaction of priority `NORMAL` or `HIGHEST`, the inner ones take over its start
+time and its rank against other transactions, whatever the thread's priority is by then.
+Threads that nest the same nodes in opposite orders therefore do not wait for each other for
+good, as they could up to 9.2 beta.  It also means that the inner ones go before every
+transaction of the same priority that has started after the outer one, for as long as that
+runs.  Keep such code short.  And do not change the thread's priority in there: how the inner
+ones tag and wait follows the priority at that moment, not their rank.
+
 ## Lock-free atomic shared pointer
 
 The O(1) snapshot reads and CAS-based commits above require a shared pointer that is itself lock-free. `atomic_shared_ptr` (in `kamepoolalloc/atomic_smart_ptr.h`, introduced in January 2006 as part of the 2.0-beta3 rewrite) provides this. It is a custom implementation of what C++20 calls `std::atomic<shared_ptr>`.
@@ -428,8 +439,9 @@ For progress also:
    lock-free.
 6. **Equal priority.**  Where transactions of higher priority keep a node busy all
    the time, those of lower priority make no progress.  This is intended.
-7. The transaction's own code comes to an end, and takes no nested `Snapshot` of the
-   kind the Caution further up warns of.
+7. The transaction's own code comes to an end, with all that runs inside it, and takes
+   no nested `Snapshot` of the kind the Caution further up warns of.  The models have no
+   transactions inside others; that these go on too was tested, not proved.
 8. **Every try inserts and releases the same nodes.**  The values written may depend on
    what is read.  For a transaction that chooses by what it reads whether to insert or
    release, safety holds, but progress is not proved.
@@ -460,7 +472,7 @@ paper, and are not in it.
 - **Layer 1 — `atomic_shared_ptr`:** tagged-pointer CAS protocol with local/global reference counting, drain release, and `scoped_atomic_view` ([spec](tests/tlaplus/atomic_shared_ptr.tla)). Safety only — the bare primitive is intentionally *not* livelock-free.
 - **Layer 2 — bundle/unbundle + commit:** 2-/3-level subtree bundling with a livelock-free privileged-TID negotiate mechanism, static and dynamic (online insert/release) ([2-level](tests/tlaplus/BundleUnbundle_2level_LLfree.tla), [3-level](tests/tlaplus/BundleUnbundle_3level_LLfree.tla), [dynamic](tests/tlaplus/BundleUnbundle_2level_LLfree_dynamic.tla)). Exhaustively model-checked **safe + livelock-free** without `CONSTRAINT` (the LL-free design makes the state space naturally finite — no artificial bound); the largest single exhaustive run reaches **~641 M distinct states** (3-level all-root, 15 h on the ISSP ohtaka supercomputer), over a billion across the LL-free configurations combined. (Raw state counts are **spec-version-specific** — they shift as the spec evolves, so cross-version comparison isn't meaningful; see [tests/VERIFICATION.md](tests/VERIFICATION.md) §3–§4 for the current-spec figures.) These are exhaustive results for the checked configurations (fixed thread counts and tree shapes), not an unbounded ∀-thread proof. The property is `<>AllDone` over a *draining* workload, so it is starvation-freedom, **not** a bound on retry counts — [Realtime behaviour](#note-retry-counts-vs-time) sets the two side by side.
 - **Hard-link topologies:** multi-parent / one-child races that reproduce and fix a production abort via a Phase-4 reachability gate and a Phase-3 skip-Null fix (`tests/tlaplus/BundleUnbundle_hardlink_*.tla`).
-- **Any number of threads, any shape:** the [Lean 4 proofs](tests/lean/README.md) of what is guaranteed above.  Beside the two theorems named there, they show that a transaction writes only to its own copies, and have the paper's Layer 2 invariants for the same model.
+- **Any number of threads, any shape:** the [Lean 4 proofs](tests/lean/README.md) of what is guaranteed above.  Beside the two theorems named there, they show that a transaction writes only to its own copies and that `insert()` never makes a cycle, and have the paper's Layer 2 invariants for the same model.
 
 **Slide decks** — start at the **coverage overview** ([EN](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_overview_en.html) · [JA](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc_ja/slides_overview.html)), a hub linking every layer with a full coverage matrix. Individual decks (each with a Japanese counterpart under `doc_ja/`): [Layer 1](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer1_en.html), [Layer 2 base](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_en.html), [Layer 2 LLfree](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree.html), [3-level](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree_3level_en.html), [dynamic](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_layer2_LLfree_dynamic_en.html), [hard-link](https://northriv.github.io/KAME/kamestm/tests/tlaplus/doc/slides_hardlink_en.html).
 
@@ -482,10 +494,28 @@ the ids start again from 1, and then
 Nothing detects this.  It has been seen only in a program written to show it.
 
 **No cycles.**  A node may have several parents, but must not be below itself.
-`insert()` throws `std::invalid_argument` if it would be.  One case gets past
-it: two transactions that insert two nodes into each other at the same time.
-Neither sees the other, and both may commit.  A `Snapshot` of such a cycle
-overflows the stack.
+`insert()` throws `std::invalid_argument` if it would be.
+
+Several transactions may be about to make a cycle together, such as one that
+inserts B into A, and another that inserts A into B.  `insert()` may return true
+in each of them, as none sees what the others have not committed.  But not all
+can be committed: `commit()` fails for one of them, and `insert()` throws when
+that one tries again.  From `iterate_commit()` and the like the exception comes
+out, and that transaction has changed nothing.  Up to 9.2 beta all of them could be
+committed, without any error, and a `Snapshot` of the cycle overflowed the stack.
+That there is never a cycle is proved for the model, for any number of threads and
+nodes ([tests/lean](tests/lean/README.md), `KameNum`).
+
+* Usually this costs one comparison.  Each node has a number, at first the time
+  when it was made, and a child has a larger one than its parent.  A node that is
+  older than its new parent is given a new number, and so are the nodes below it
+  as far as needed.  Transactions on them that are under way fail and start
+  again, even if there would be no cycle.
+* To turn a parent and its child around, release the child in one transaction,
+  and insert the other way round in the next.  Both in one may throw: a node
+  that the transaction has released may be out of its reach until the commit
+  (`NodeNotFoundError`), and if the node to insert is not below the root of the
+  transaction, the old link still counts (`std::invalid_argument`).
 
 **A projected `Snapshot` can list a shared child whose value is on another branch.**
 With `Snapshot part(parent, whole)`, `part.isUpperOf(child)` can be true even when
@@ -616,8 +646,10 @@ deterministically through the public API:
 | `transaction_once_test` | an update reaches the tree once, and only by a commit: a `Transaction` made from a `Snapshot` copies before it writes, and a listener that runs out of memory does not make `iterate_commit` run the closure of a committed transaction again |
 | `transaction_listener_test` | a `FLAG_AVOID_DUP` listener ends with the newest of the events that wait for it, in whatever order the threads talk, and hears of the next one after a registration that ran out of memory |
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
+| `transaction_insert_cycle_test` | `insert()` by several transactions that would make a cycle together, on several threads, or nested or side by side on one: one is thrown out, and the others are committed. Also a node that is moved while a leaf is inserted below it, one transaction that inserts and releases several nodes, a value that is written while its node is inserted, and threads that do all this at random. The other thread cuts in at every allocation in turn, as above (not built on Windows) |
 | `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
+| `transaction_nested_test` | white-box: a transaction inside the closure of another one has the start time and the priority of that, and each clears its own tags; threads that nest the same nodes in opposite orders, or in random ones, all go on, and no update is lost |
 | `transaction_global_privilege_test` | white-box: with `KAME_PER_LINKAGE_PRIVILEGE=0`, a transaction that has the one privilege slot keeps it until it gives it back: after its commit, or before it waits for an older one |
 | `transaction_move_test` | white-box: the tags and the privilege of a transaction are cleared once, by the object that has them, also after a move (Python's `Transaction(node)` is moved) or a copy |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base; and throws `NodeNotFoundError`, which can be caught, if the node has left the supernode |

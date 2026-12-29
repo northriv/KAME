@@ -22,8 +22,8 @@ theorem commit_own {tx : Tx n α} {L : Live n α} {old next q} (hpc : L.pc = .co
     rw [hc, hpc]; simp only [step]; rw [hq]; exact ite_eq_left rfl
   | single x f =>
     have hq : (L.mem.link x).content = .own q := hq
-    refine ⟨_, next_eq (m' := L.mem.set x (.own (q.setVal (f q.val)))) (pc' := .idle) (by rw [hpc]; nofun) ?_⟩
-    rw [hc, hpc]; simp only [step]; rw [hq]; exact ite_eq_left rfl
+    refine ⟨_, next_eq (m' := L.mem.set x (.own (q.setVal (f.write q.val q.val)))) (pc' := .idle) (by rw [hpc]; nofun) ?_⟩
+    rw [hc, hpc]; simp only [step]; rw [hq]; exact ite_eq_left (f.refl _)
 
 theorem num_any {ser : Fin n → Nat} {top : Nat} : ∀ {ls : List (Level n α)} {l}, Num (fun _ _ => True) ls (renumber ser top ((l :: ls).map Level.entry)) := by
   intro ls

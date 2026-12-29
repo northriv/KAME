@@ -267,13 +267,13 @@ theorem fine_commit (hm : MemInv m g w) {tx : Tx n α} {old next goal}
         split
         · rename_i he
           have hL : Latest m x q := .own hq
-          obtain ⟨h1, h2⟩ := quiet_write hm t (q' := q.setVal (f old.val)) hL (.inr rfl) rfl
+          obtain ⟨h1, h2⟩ := quiet_write hm t (q' := q.setVal (f.write q.val old.val)) hL (.inr rfl) rfl
             ((hm.latest_wf hL).of_sub rfl id) rfl (det_own hq)
           intro _ _ _ e; cases e
           refine ⟨_, ?_, trivial, fun τ _ => h2 τ⟩
-          have : w.setVal x (q.setVal (f old.val)).val = w.after (.commit (.single x f)) := by
+          have : w.setVal x (q.setVal (f.write q.val old.val)).val = w.after (.commit (.single x f)) := by
             simp only [World.setVal, World.after, World.apply, setVal_val]
-            rw [← hm.val hL, he]
+            rw [← hm.val hL, f.ok _ _ he]
           rw [this] at h1; exact h1
         · exact fine_same hm trivial rfl
       · rename_i h; exact climb h

@@ -214,7 +214,7 @@ def World.put (w : World n) (p c : Fin n) (b : Bool) : World n :=
 
 /-- The specification: the result of a transaction. -/
 def World.apply (w : World n) : Tx n Nat → World n
-  | .single x f => { w with val := w.val.modify x.val f }
+  | .single x f => { w with val := w.val.modify x.val fun u => f.write u u }
   | .tree x f ops =>
     let see := fun d : Fin n => if w.under x d n then some w.val[d.val]! else none
     let w' : World n := { w with val := ((fins n).map fun d => if (see d).isSome then f see d else w.val[d.val]!).toArray }
@@ -345,7 +345,7 @@ def parseTx (n : Nat) (s : String) : Option (Tx n Nat) := do
   let ops ← ops.mapM (parseOp n)
   if c = 't' then return .tree x (fun v d => (v d).getD 0 + 1) ops
   if c = 'm' then return .tree x (fun v d => (v d).getD 0) ops
-  if c = 's' && ops.isEmpty then return .single x (· + 1)
+  if c = 's' && ops.isEmpty then return .single x (.all (· + 1))
   none
 
 def main (args : List String) : IO UInt32 := do

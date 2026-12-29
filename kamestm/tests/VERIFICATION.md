@@ -1101,6 +1101,7 @@ and `swap()` as the program runs.  It shows that
 - every snapshot shows one moment after its transaction started,
 - a transaction commits at most once,
 - a transaction writes only to its own copies,
+- `insert()` never makes a cycle, whatever is inserted at the same time (KAME from bd8fbe3ba on),
 - every transaction ends, with a commit or an exception: if its thread is left
   alone, wherever the others have stopped, and also if the others go on.  The
   latter takes one rule of the negotiation for granted: in the long run, the
