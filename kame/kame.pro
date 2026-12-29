@@ -555,22 +555,24 @@ win32-*g++ {
     }
     else {
     #for msys64 ruby
-        RUBYH = $$files("c:/msys64/mingw64/include/ruby-*")
+        RUBYH = $$files("$${MSYS2_PREFIX}/include/ruby-*")
         INCLUDEPATH += $${RUBYH}
         INCLUDEPATH += $${RUBYH}/x64-mingw32
-        LIBS += $$files(c:/msys64/mingw64/lib/libx64-msvcrt-ruby*[0-9].dll.a)
+        INCLUDEPATH += $${RUBYH}/x64-mingw-ucrt
+        #libx64-msvcrt-ruby*.dll.a (MINGW64) or libx64-ucrt-ruby*.dll.a (UCRT64)
+        LIBS += $$files($${MSYS2_PREFIX}/lib/libx64-*-ruby*[0-9].dll.a)
         message("using ruby from msys2.")
     }
     CONFIG += ruby_found
   }
     !no_python: greaterThan(QT_MAJOR_VERSION, 5) {
-        pythons="c:/msys64/mingw64/bin/python.exe"
+        pythons="$${MSYS2_PREFIX}/bin/python.exe"
         for(PYTHON, pythons) {
             system("$${PYTHON} -m pybind11 --includes") {
                 QMAKE_CXXFLAGS += $$system("$${PYTHON} -m pybind11 --includes")
     #            QMAKE_CXXFLAGS += $$system("set PATH=c:/msys64/usr/bin;c:/msys64/mingw64/bin;%PATH% & c:/msys64/usr/bin/sh -c \"c:/msys64/mingw64/bin/python-config --cflags\"")
         #        QMAKE_LFLAGS += $$system("set PATH=c:/msys64/usr/bin;c:/msys64/mingw64/bin;%PATH% & c:/msys64/usr/bin/sh -c \"c:/msys64/mingw64/bin/python-config --embed --ldflags\"")
-                LIBS += $$files(c:/msys64/mingw64/lib/libpython3*)
+                LIBS += $$files($${MSYS2_PREFIX}/lib/libpython3*)
                 DEFINES += USE_PYBIND11
                 DEFINES += PYBIND11_NO_ASSERT_GIL_HELD_INCREF_DECREF #For mainthread call.
                 SOURCES += script/xpythonmodule.cpp \

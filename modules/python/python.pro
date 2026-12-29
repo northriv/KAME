@@ -135,12 +135,12 @@ classes to Python.  Keep this consistent with kame/kame.pro's own probe.")
 }
 win32-*g++ {
     greaterThan(QT_MAJOR_VERSION, 5) {
-        pythons="c:/msys64/mingw64/bin/python.exe"
+        pythons="$${MSYS2_PREFIX}/bin/python.exe"
         for(PYTHON, pythons) {
             system("$${PYTHON} -m pybind11 --includes") {
                 QMAKE_CXXFLAGS += $$system("$${PYTHON} -m pybind11 --includes")
         #        QMAKE_LFLAGS += $$system("set PATH=c:/msys64/usr/bin;c:/msys64/mingw64/bin;%PATH% & c:/msys64/usr/bin/sh -c \"c:/msys64/mingw64/bin/python-config --embed --ldflags\"")
-                LIBS += $$files(c:/msys64/mingw64/lib/libpython3*)
+                LIBS += $$files($${MSYS2_PREFIX}/lib/libpython3*)
                 DEFINES += USE_PYBIND11
                 DEFINES += PYBIND11_NO_ASSERT_GIL_HELD_INCREF_DECREF #For mainthread call.
                 message("Python scripting support enabled.")
