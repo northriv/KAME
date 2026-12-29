@@ -1443,7 +1443,32 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         g_neg_internal_calls_non_priv.fetch_add(1, std::memory_order_relaxed);
 #endif
     const float mult_wait = m_mult_wait;
+    if(snap.m_tagged_linkages.empty())
+        snap.inherit_stamp();
     auto &started_time = snap.m_started_time;
+    const auto &held_tags = *detail::s_held_tags;
+    // Whether a transaction around this one has tags that others may wait for
+    // without end.
+    const bool nested = held_tags[1].count
+        > (int)( !snap.m_tagged_linkages.empty() && !NegotiationCounter::stamp_is_lowprio(started_time));
+    // Time from the start of the Tx with \a stamp to ours; we wait if it is > 0.
+    // Inside another transaction HIGHEST comes first, whatever the age, which
+    // outlives the commits there: an older NORMAL one that did not wait would
+    // disturb HIGHEST not once but again and again.  An expired stamp is not
+    // waited for there, as what runs inside its Tx may be waiting for us.
+    // Behind a low priority, one inside a low one counts from the start of
+    // that, or two of them would wait for each other's inner one.
+    auto younger_by = [&](typename NegotiationCounter::cnt_t stamp) -> int64_t {
+        if(nested) {
+            const int c = (int)NegotiationCounter::stamp_is_highest(stamp)
+                - (int)NegotiationCounter::stamp_is_highest(started_time);
+            if(c || NegotiationCounter::stamp_is_expired_lowprio(stamp))
+                return c;
+        }
+        return NegotiationCounter::signed_diff_us_packed(
+            ((held_tags[0].count > 0) && NegotiationCounter::stamp_is_lowprio(stamp))
+                ? (typename NegotiationCounter::cnt_t)held_tags[0].stamp : started_time, stamp);
+    };
 #ifndef NDEBUG
     // Reached only under real contention, i.e. exactly when this call may sleep.
     // Sleeping here while holding a plain lock that a peer's transaction can
@@ -1799,7 +1824,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         if(_wb_limit && NegotiationCounter::now_us() >= _wb_limit
                 && !NegotiationCounter::fair_mode_blocks_me(started_time, self))
             break;
-        if(entry_pr == Priority::HIGHEST) {
+        if((entry_pr == Priority::HIGHEST) && ( !nested || NegotiationCounter::stamp_is_highest(started_time))) {
             // HIGHEST never parks — but older-wins between HIGHESTs must
             // have the same teeth it has at NORMAL (per user, 2026-08-11:
             // a loser that keeps firing CAS instead of yielding empties the
@@ -1912,8 +1937,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         // `dt <= 0` below measured ~2 % slower in transaction_dynamic_node_test
         // (M5 Ultra, 4 and 16 threads); this one, no difference.
         if((sig_C == 1)
-           && !((NegotiationCounter::signed_diff_us_packed(
-                    started_time, entry_stamp) > 0)
+           && !((younger_by(entry_stamp) > 0)
                 && NegotiationCounter::fair_mode_blocks_me(started_time, self))) {
             NegotiationCounter::notify_n_contenders(
                 tid_bitset, 1, preferred_kind_for_wake());
@@ -1935,8 +1959,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
         // N >= 30) went away.  The CV-sleep re-check below lets a long waiter
         // out from ms >= 30.  (The two stamps once shared a name, the second
         // declaration shadowing this one, which read as a bug.)
-        int64_t dt = NegotiationCounter::signed_diff_us_packed(
-            started_time, entry_stamp);
+        int64_t dt = younger_by(entry_stamp);
         if(dt <= 0)
             break; //This thread is the oldest.
         auto transaction_started_time =
@@ -2524,8 +2547,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
                         auto _v = self->m_transaction_started_time.load(
                             std::memory_order_relaxed);
                         if( !NegotiationCounter::is_active_stamp(_v)
-                            || NegotiationCounter::signed_diff_us_packed(
-                                   started_time, _v) <= 0)
+                            || younger_by(_v) <= 0)
                             break;
                         // now_us() is far dearer than a PAUSE; amortise it.
                         if((++_it & 0x3Fu) == 0
@@ -2640,8 +2662,7 @@ ScopedNegotiateLinkage<XN>::_negotiate_internal() noexcept {
                     //     fast path (ms ≤ a few ms) is unaffected.
                     if((snap.m_registered_privileged || ms >= 30)
                        && ( !NegotiationCounter::is_active_stamp(_slot_val)
-                            || NegotiationCounter::signed_diff_us_packed(
-                                   started_time, _slot_val) <= 0))
+                            || younger_by(_slot_val) <= 0))
                         goto _exit_cv_sleep;
                     uint16_t _blocker_tid =
                         NegotiationCounter::stamp_tid(_slot_val);

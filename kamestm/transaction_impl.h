@@ -76,6 +76,7 @@ namespace detail {
 // dllimport, which is what `detail::tls_storage()` uses as the slot key.
 // (See threadlocal.h for the type-erased dispatcher design.)
 DECLSPEC_KAME XThreadLocal<int, STxNestTag>     s_tx_nest;
+DECLSPEC_KAME XThreadLocal<std::array<HeldTags, 2>, SHeldTagsTag> s_held_tags;
 DECLSPEC_KAME std::atomic<diag_counter_t>       g_priv_strips{0};
 
 // Rule 0c counter: thread-local tally, folded into the global at thread exit.

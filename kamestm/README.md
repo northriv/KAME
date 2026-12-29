@@ -118,6 +118,15 @@ node.iterate_commit([](Transaction<NodeA> &tr) {
 >
 > The hard-link case is formally modelled in `tests/tlaplus/BundleUnbundle_hardlink_*.tla` (seven topology/pattern variants, incl. the conditional nested-sub-bundle gate-scope model); see `tests/VERIFICATION.md` §5.
 
+**Transactions inside a closure.**  The code of a transaction may run others, on nodes
+outside its own tree.  Each of these commits by itself: if the outer one is tried again,
+its code runs again with all that is inside, and what the inner ones have committed stays.
+Inside a transaction of priority `NORMAL` or `HIGHEST`, the inner ones take over its start
+time and its priority, whatever the thread's priority is by then.  Threads that nest the same
+nodes in opposite orders therefore do not wait for each other for good, as they could up to
+9.2 beta.  It also means that the inner ones go before every transaction of the same priority
+that has started after the outer one, for as long as that runs.  Keep such code short.
+
 ## Lock-free atomic shared pointer
 
 The O(1) snapshot reads and CAS-based commits above require a shared pointer that is itself lock-free. `atomic_shared_ptr` (in `kamepoolalloc/atomic_smart_ptr.h`, introduced in January 2006 as part of the 2.0-beta3 rewrite) provides this. It is a custom implementation of what C++20 calls `std::atomic<shared_ptr>`.
@@ -428,8 +437,9 @@ For progress also:
    lock-free.
 6. **Equal priority.**  Where transactions of higher priority keep a node busy all
    the time, those of lower priority make no progress.  This is intended.
-7. The transaction's own code comes to an end, and takes no nested `Snapshot` of the
-   kind the Caution further up warns of.
+7. The transaction's own code comes to an end, with all that runs inside it, and takes
+   no nested `Snapshot` of the kind the Caution further up warns of.  The models have no
+   transactions inside others; that these go on too was tested, not proved.
 8. **Every try inserts and releases the same nodes.**  The values written may depend on
    what is read.  For a transaction that chooses by what it reads whether to insert or
    release, safety holds, but progress is not proved.
@@ -617,6 +627,7 @@ deterministically through the public API:
 | `transaction_insert_release_test` | `insert()` and `release()` against a `bundle()` or a commit that another thread runs in the middle of them: no update is lost, and nothing uncommitted shows. Also `release()` beside a hard link, and an `insert()` of a node that is in the list already, or that would make a cycle, which throws `std::invalid_argument`; and Snapshots of a node while its former parent is destroyed. The other thread cuts in at every allocation of the library in turn, by way of the test's own `operator new` (not built on Windows, where the pool's is in the executable already) |
 | `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
+| `transaction_nested_test` | white-box: a transaction inside the closure of another one has the start time and the priority of that, and each clears its own tags; threads that nest the same nodes in opposite orders, or in random ones, all go on, and no update is lost |
 | `transaction_global_privilege_test` | white-box: with `KAME_PER_LINKAGE_PRIVILEGE=0`, a transaction that has the one privilege slot keeps it until it gives it back: after its commit, or before it waits for an older one |
 | `transaction_move_test` | white-box: the tags and the privilege of a transaction are cleared once, by the object that has them, also after a move (Python's `Transaction(node)` is moved) or a copy |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base; and throws `NodeNotFoundError`, which can be caught, if the node has left the supernode |

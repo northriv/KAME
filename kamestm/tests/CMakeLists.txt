@@ -175,7 +175,8 @@ if(NOT KAMESTM_HAVE_LOCKFREE_64)
         transaction_highest_older_wins_test
         transaction_priv_expiry_test
         transaction_global_privilege_test
-        transaction_claim_all_test)
+        transaction_claim_all_test
+        transaction_nested_test)
     # These carry 64-bit atomics of their OWN (latency sums, per-thread
     # progress counters) and so do not even link here.  Left as-is on purpose:
     # a bench legitimately wants a 64-bit tally, the same call already made for
@@ -216,6 +217,7 @@ set(kamestm_test_names
     transaction_reanchor_test
     transaction_move_test
     transaction_same_start_test
+    transaction_nested_test
     transaction_global_privilege_test
     transaction_once_test
     transaction_listener_test
@@ -412,6 +414,13 @@ target_compile_options(transaction_move_test PRIVATE -fno-access-control)
 # the public API cannot make two threads start in one microsecond at will.
 add_test(NAME transaction_same_start_test COMMAND transaction_same_start_test)
 target_compile_options(transaction_same_start_test PRIVATE -fno-access-control)
+
+# Transactions inside the closures of others, in opposite orders on several threads, go on:
+# the inner one has the start time of the outer one.  White-box: it looks at the stamps.
+if(TARGET transaction_nested_test)
+    add_test(NAME transaction_nested_test COMMAND transaction_nested_test)
+    target_compile_options(transaction_nested_test PRIVATE -fno-access-control)
+endif()
 
 # With one privilege slot for all the nodes (not the default), whoever took it
 # gives it back.  White-box: privilege cannot be had at will.

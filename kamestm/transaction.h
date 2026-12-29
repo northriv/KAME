@@ -1762,14 +1762,12 @@ public:
     }
     bool operator==(const Snapshot &other) const noexcept { return m_serial == other.m_serial; }
 
-    //! True iff this thread is at Priority::HIGHEST right now: one TLS read.
+    //! True iff this Tx counts as HIGHEST: by its own stamp, which is what the
+    //! others see.  One inside a NORMAL Tx may not.
     //! Used for the TAGGER's own class -- Rule 0 ("am I entitled to strip?")
-    //! and Rule 0c ("am I the one who must not overwrite?").  The class of
-    //! the tag ALREADY THERE comes from its stamp instead
-    //! (`NC::stamp_is_highest`), so the live mode is only ever asked about
-    //! the caller, never about a third party.
-    static bool highest_mask_current_() noexcept {
-        return getCurrentPriorityMode() == Priority::HIGHEST;
+    //! and Rule 0c ("am I the one who must not overwrite?").
+    bool highest_mask_current_() const noexcept {
+        return Node<XN>::NegotiationCounter::stamp_is_highest(m_started_time);
     }
     //! Registers this snapshot as a contender for \a link: writes our stamp
     //! (m_started_time) to the linkage's m_transaction_started_time iff the
@@ -1800,6 +1798,7 @@ public:
         // see tags_owned == tags_total and claim privilege (seen as stalls
         // without any commit at N=128).
         using NC = typename Node<XN>::NegotiationCounter;
+        auto *const held = m_tagged_linkages.empty() ? &inherit_stamp() : nullptr;
         auto &slot = link->m_transaction_started_time;
         // One CAS: if the slot has changed since it was read, somebody else has
         // just tagged or left it, and this Tx tries again at its next touch.
@@ -1875,11 +1874,12 @@ public:
 #ifndef KAME_STM_PREEMPT_WINDOW_US
 #define KAME_STM_PREEMPT_WINDOW_US 100
 #endif
-        bool _preempt;
+        bool _preempt, _ours = false;
         if(!cur) {
             _preempt = true;
         } else {
             int64_t _diff = NC::signed_diff_us_packed(cur, my_stamp);
+            _ours = (_diff == 0);
             const bool _i_am_priv  = NC::is_priv_stamp(my_stamp);
             const bool _cur_is_priv = NC::is_priv_stamp(cur);
             // Rule 0 (per user; patience-gated): a HIGHEST tagger strips a
@@ -1912,8 +1912,7 @@ public:
             // invite strip wars — which the stamp's own PRIO field decides:
             // `cur` is HIGHEST ⇒ fall through ⇒ do not strip.
             bool _strip_foreign_priv = false;
-            if(_cur_is_priv
-                    && getCurrentPriorityMode() == Priority::HIGHEST) {
+            if(_cur_is_priv && highest_mask_current_()) {
                 if( !NC::stamp_is_highest(cur)) {
                     const int64_t _now = (int64_t)NC::now_us();
                     if(cur != m_seen_priv_stamp) {
@@ -2042,7 +2041,10 @@ public:
                     // branch above (same WINDOW boundary).
                     int64_t _my_age_us = (int64_t)NC::diff_us(
                         NC::now_us(), NC::stamp_us(my_stamp));
-                    _preempt = (_my_age_us < KAME_STM_PREEMPT_WINDOW_US);
+                    // HIGHEST always may: the tag of a NORMAL one in a closure is
+                    // as old as the transaction around that, and stays as long.
+                    _preempt = (_my_age_us < KAME_STM_PREEMPT_WINDOW_US)
+                        || (highest_mask_current_() && !NC::stamp_is_highest(cur));
                 } else {
                     // Same-class younger, or younger non-priv vs older priv,
                     // or younger priv vs older priv: yield (older wins).
@@ -2116,14 +2118,39 @@ public:
             || (NC::is_priv_stamp(cur)
                 && NC::stamp_tid(cur) == NC::stamp_tid(my_stamp));
 
+        // In the list already, or in that of the transaction around this one,
+        // which has the same stamp and clears it.
+        if(_ours)
+            return _mine_now;
         // Dedup: ++tr re-tags the same primary-node linkage on every
         // retry, which otherwise piles duplicate shared_ptr entries
         // onto m_tagged_linkages.
         for(auto &&l: m_tagged_linkages)
             if(l.get() == link.get())
                 return _mine_now; //duplicated.
+        if(held) {
+            auto &h = ( *held)[ !NC::stamp_is_lowprio(m_started_time)];
+            if(h.count++ <= 0) // < 0: a Transaction of another thread has ended here.
+                h.stamp = m_started_time;
+        }
         m_tagged_linkages.push_back(link);
         return _mine_now;
+    }
+    //! A transaction (or Snapshot) inside the closure of another one takes the
+    //! stamp of that, priority and all, once the outer one has tagged a Linkage.
+    //! With a stamp of its own it would wait behind transactions that are younger
+    //! than the outer one, while these, or what runs inside them, wait for the
+    //! outer one: nobody would ever go on.  This way a thread waits only for
+    //! older threads, or for HIGHEST.
+    //!
+    //! Not from LOWEST, UI_DEFERRABLE or SCRIPTING: nobody sees to it that such
+    //! an outer one ends, and the inner ones would go before NORMAL again and
+    //! again.  \sa _negotiate_internal() for these.
+    std::array<detail::HeldTags, 2> &inherit_stamp() noexcept {
+        auto &held = *detail::s_held_tags;
+        if(held[1].count > 0) [[unlikely]]
+            m_started_time = held[1].stamp;
+        return held;
     }
 
     //! Whether this transaction stamps every Linkage before it looks at it.
@@ -2217,7 +2244,10 @@ public:
         }
         // Clear after walking — otherwise a downstream `++tr` would
         // re-tag through stale entries and grow the vector unboundedly.
-        m_tagged_linkages.clear();
+        if( !m_tagged_linkages.empty()) {
+            m_tagged_linkages.clear();
+            --( *detail::s_held_tags)[ !NC::stamp_is_lowprio(m_started_time)].count;
+        }
     }
 
 protected:

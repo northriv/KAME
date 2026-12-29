@@ -278,6 +278,7 @@ Left out:
 - cycles.  The model does not forbid them.  In the C++, `insert()` throws an exception instead of making one,
   which for the model is a transaction that ends without a commit; [Limits](../../README.md#limits) has the
   one case that gets past it,
+- transactions inside the code of others: in the model a thread runs one at a time.  `transaction_nested_test` tests them,
 - progress of a transaction that looks at what it reads to choose what to insert or release.  In the model the list of
   insertions, releases and writes (`Tx.tree`) is fixed when the transaction starts; only the values written may depend
   on what is read.  The theorems on safety cover such a transaction: after an attempt that lost, any other transaction
