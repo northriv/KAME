@@ -60,6 +60,10 @@ public:
 	XNIGPIBPort(XCharInterface *interface);
 	virtual ~XNIGPIBPort();
 
+    //! \return false if this PC has no NI-488.2, which only Windows finds out at run time.
+    //! The constructor throws if there is one that cannot be loaded.
+    static bool isInstalled();
+
     virtual shared_ptr<XPort> open(const XCharInterface *pInterface) override;
     virtual void send(const char *str) override;
     virtual void write(const char *sendbuf, int size) override;
@@ -97,5 +101,19 @@ using XGPIBPort = XNIUsermodeGPIBPort;
 #else
     using XGPIBPort = XPrologixGPIBPort;
 #endif /*GPIB_NI / HAVE_USERMODE_NI_GPIB*/
+
+#if defined GPIB_NI && defined HAVE_USERMODE_NI_GPIB
+    #include "nigpibport.h"
+#endif
+//! The port for "GPIB".  Windows has both kinds built in: NI's driver is used
+//! where it is installed -- an adapter it holds cannot be opened through libusb --
+//! and the usermode one, for an adapter bound to WinUSB, where it is not.
+inline shared_ptr<XPort> createGPIBPort(XCharInterface *intf) {
+#if defined GPIB_NI && defined HAVE_USERMODE_NI_GPIB
+    if( !XNIGPIBPort::isInstalled())
+        return std::make_shared<XNIUsermodeGPIBPort>(intf);
+#endif
+    return std::make_shared<XGPIBPort>(intf);
+}
 
 #endif /*GPIB_H_*/

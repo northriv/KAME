@@ -206,7 +206,7 @@ XCharInterface::open() {
 		shared_ptr<XPort> port;
 	#ifdef USE_GPIB
 		if(shot[ *device()].to_str() == "GPIB") {
-			port.reset(new XGPIBPort(this));
+			port = createGPIBPort(this);
             port->setEOS(eos().c_str());
         }
         else if(shot[ *device()].to_str() == "PrologixGPIBUSB") {

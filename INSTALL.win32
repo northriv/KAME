@@ -24,6 +24,8 @@ A C:\msys64\mingw64 set up earlier with all of them is still used if ucrt64 has 
 Clean a build tree of 9.1 or before, then build: kame.exe is not relinked by itself.)
 
 National Instruments 488.2 or DAQmx drivers are optionally required.
+488.2 is needed on the PC that runs KAME only; every build can use it.
+DAQmx is needed for the build, too, with its ANSI C support: else the module has no NI-DAQ drivers.
 
 Before executing kame,
 

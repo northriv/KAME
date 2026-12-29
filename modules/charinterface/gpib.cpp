@@ -252,38 +252,10 @@ XPrologixGPIBPort::unsetAddr() {
 #ifdef HAVE_NI4882
     #if defined WINDOWS || defined __WIN32__ || defined _WIN32
         #define DIRECT_ENTRY_NI488
-        static int load_ni4882dll();
-        static int free_ni4882dll();
+        #include "ni4882_dll.h"
         inline int strerror_r(int err, char *buf, size_t len) {return strerror_s(buf,len,err); }
-    #endif // WINDOWS || __WIN32__ || defined _WIN32
-    #include <ni4882.h>
-    #if defined WINDOWS || defined __WIN32__ || defined _WIN32
-    extern "C" {
-    static void (__stdcall *pEnableRemote)(int, const Addr4882_t*);
-    #define EnableRemote (*pEnableRemote)
-    static void (__stdcall *pSendIFC)(int);
-    #define SendIFC (*pSendIFC)
-    static unsigned long(__stdcall *pThreadIbsta)(void);
-    #define ThreadIbsta() (pThreadIbsta())
-    static unsigned long(__stdcall *pThreadIberr)(void);
-    #define ThreadIberr() (pThreadIberr())
-    static unsigned long(__stdcall *pThreadIbcnt)(void);
-    #define ThreadIbcnt() (pThreadIbcnt())
-    unsigned long (__stdcall *pibclr)(int);
-    #define ibclr (*pibclr)
-    unsigned long (__stdcall *pibconfig)(int, int, int );
-    #define ibconfig (*pibconfig)
-    static int(__stdcall *pibdev)(int, int, int, int, int, int);
-    #define ibdev (*pibdev)
-    static int(__stdcall *pibonl)(int, int);
-    #define ibonl (*pibonl)
-    unsigned long (__stdcall *pibrd)(int, void *, size_t);
-    #define ibrd (*pibrd)
-    unsigned long (__stdcall *pibrsp)(int, char *);
-    #define ibrsp (*pibrsp)
-    unsigned long (__stdcall *pibwrt)(int, const void *, size_t);
-    #define ibwrt (*pibwrt)
-    }
+    #else
+        #include <ni4882.h>
     #endif // WINDOWS || __WIN32__ || defined _WIN32
 #endif //HAVE_NI4882
 
@@ -364,7 +336,22 @@ XNIGPIBPort::gpibStatus(const XString &msg) {
 
 XNIGPIBPort::XNIGPIBPort(XCharInterface *interface)
 	: XPort(interface), m_ud(-1) {
-
+    //Not in gpib_open(): the destructor counts down what that has counted up.
+#ifdef DIRECT_ENTRY_NI488
+    if(auto err = ni4882dll_error()) {
+        errno = 0; //XKameError would append it.
+        throw XInterface::XCommError(XString(i18n("Loading NI4882.DLL has failed.")) + " "
+            + XString(qt_error_string((int)err)), __FILE__, __LINE__);
+    }
+#endif
+}
+bool
+XNIGPIBPort::isInstalled() {
+#ifdef DIRECT_ENTRY_NI488
+    return ni4882dll_error() != 126; //ERROR_MOD_NOT_FOUND
+#else
+    return true; //linked to it.
+#endif
 }
 XNIGPIBPort::~XNIGPIBPort() {
     try {
@@ -402,10 +389,6 @@ XNIGPIBPort::gpib_open() {
 	{
 		XScopedLock<XMutex> lock(s_lock);
 		if(s_cntOpened == 0) {
-#ifdef DIRECT_ENTRY_NI488
-            if(load_ni4882dll())
-                throw XInterface::XCommError(i18n("Loading NI4882.DLL has failed."), __FILE__, __LINE__);
-#endif
             dbgPrint(i18n("GPIB: Sending IFC"));
             SendIFC(port);
 			msecsleep(100);
@@ -438,10 +421,6 @@ XNIGPIBPort::gpib_close() {
 	{
 		XScopedLock<XMutex> lock(s_lock);
 		s_cntOpened--;
-#ifdef DIRECT_ENTRY_NI488
-        if(s_cntOpened == 0)
-            free_ni4882dll();
-#endif
 	}
 }
 
@@ -625,52 +604,36 @@ XNIGPIBPort::gpib_spoll_before_write() {
 	}
 }
 
-#if defined DIRECT_ENTRY_NI488
+#ifdef DIRECT_ENTRY_NI488
 #include <windows.h>
 
-static HINSTANCE ni4882dll = NULL;
-
-static int load_ni4882dll() {
-    ni4882dll=LoadLibrary(L"NI4882.DLL");
-    if(ni4882dll == NULL) {
-        return -1;
-    }
-
-    pEnableRemote = (void (__stdcall *)
-        (int, const Addr4882_t*))GetProcAddress(ni4882dll, "EnableRemote");
-    pSendIFC = (void (__stdcall *)(int))GetProcAddress(ni4882dll, "SendIFC");
-    pThreadIbsta = (unsigned long (__stdcall *)(void))GetProcAddress(ni4882dll, "ThreadIbsta");
-    pThreadIberr = (unsigned long (__stdcall *)(void))GetProcAddress(ni4882dll, "ThreadIberr");
-    pThreadIbcnt = (unsigned long (__stdcall *)(void))GetProcAddress(ni4882dll, "ThreadIbcnt");
-    pibclr = (unsigned long (__stdcall *)(int)) GetProcAddress(ni4882dll, "ibclr");
-    pibconfig = (unsigned long (__stdcall *)
-        (int, int, int)) GetProcAddress(ni4882dll, "ibconfig");
-    pibdev = (int (__stdcall *)
-        (int, int, int, int, int, int)) GetProcAddress(ni4882dll, "ibdev");
-    pibonl = (int (__stdcall *)(int, int)) GetProcAddress(ni4882dll, "ibonl");
-    pibrd = (unsigned long (__stdcall *)
-        (int, void *, size_t)) GetProcAddress(ni4882dll, "ibrd");
-    pibrsp = (unsigned long (__stdcall *)
-        (int, char*)) GetProcAddress(ni4882dll, "ibrsp");
-    pibwrt = (unsigned long (__stdcall *)
-        (int, const void *, size_t)) GetProcAddress(ni4882dll, "ibwrt");
-
-    if((pEnableRemote == NULL) || (pSendIFC == NULL) ||
-       (pThreadIbsta == NULL) || (pThreadIberr == NULL) || (pThreadIbcnt == NULL) ||
-       (pibclr == NULL) || (pibconfig == NULL) || (pibdev == NULL) || (pibonl == NULL) ||
-       (pibrd == NULL) || (pibrsp == NULL) || (pibwrt == NULL)) {
-        free_ni4882dll();
-        ni4882dll = NULL;
-        return -1;
-    }
-    return 0;
+namespace {
+template <typename F>
+bool find_entry(HMODULE dll, const char *name, F *&func) {
+    func = reinterpret_cast<F*>(reinterpret_cast<void*>(GetProcAddress(dll, name)));
+    return func;
 }
-
-static int free_ni4882dll() {
-    if(ni4882dll != NULL)
-        FreeLibrary(ni4882dll);
-    return 0;
+unsigned long load_ni4882dll() {
+    HMODULE dll = LoadLibraryW(L"NI4882.DLL");
+    if( !dll)
+        return GetLastError();
+    if(find_entry(dll, "EnableRemote", EnableRemote) &&
+        find_entry(dll, "SendIFC", SendIFC) &&
+        find_entry(dll, "ThreadIbsta", ThreadIbsta) &&
+        find_entry(dll, "ThreadIberr", ThreadIberr) &&
+        find_entry(dll, "ThreadIbcnt", ThreadIbcntl) &&
+        find_entry(dll, "ibclr", ibclr) &&
+        find_entry(dll, "ibconfig", ibconfig) &&
+        find_entry(dll, "ibdev", ibdev) &&
+        find_entry(dll, "ibonl", ibonl) &&
+        find_entry(dll, "ibrd", ibrd) &&
+        find_entry(dll, "ibrsp", ibrsp) &&
+        find_entry(dll, "ibwrt", ibwrt))
+        return 0;
+    FreeLibrary(dll);
+    return ERROR_PROC_NOT_FOUND;
 }
+} // namespace
 #endif // DIRECT_ENTRY_NI488
 
 

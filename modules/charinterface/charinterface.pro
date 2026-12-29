@@ -54,16 +54,14 @@ unix {
 }
 
 win32 {
-    exists("C:\Program Files\National Instruments\Shared\ExternalCompilerSupport\C\include") |
-    exists("C:\Program Files (x86)\National Instruments\Shared\ExternalCompilerSupport\C\include") {
-        INCLUDEPATH += "C:\Program Files\National Instruments\Shared\ExternalCompilerSupport\C"
-        INCLUDEPATH += "C:\Program Files\National Instruments\Shared\ExternalCompilerSupport\C\include"
-        INCLUDEPATH += "C:\Program Files (x86)\National Instruments\Shared\ExternalCompilerSupport\C\include"
-        DEFINES += HAVE_NI4882
-        message("Using NI488.2 for GPIB")
-    }
+    # Always, whether or not this PC has NI-488.2: gpib.cpp needs neither its
+    # header nor its library, and looks for NI4882.DLL at run time.  It used to
+    # depend on the header, and 9.2 went out without it.
+    DEFINES += HAVE_NI4882
+    message("Using NI488.2 for GPIB, where NI4882.DLL is found at run time")
 
     HEADERS += \
+        ni4882_dll.h \
         cyfxusb.h \
         cyfxusbinterface_impl.h \
 
@@ -119,7 +117,7 @@ unix:!macx {
 }
 
 # Usermode NI USB-GPIB driver — the fallback for every platform that has no
-# kernel GPIB module available: macOS and Windows always, and Linux when
+# kernel GPIB module available: macOS and Windows (without NI-488.2) always, and Linux when
 # linux-gpib is not installed (checked just above).  It talks to NI USB-B /
 # USB-HS / USB-HS+ / KUSB-488A / MC USB-488 through libusb, so it needs
 # libusb and nothing else; `osx_compat.h` keeps its historical name but is
@@ -129,7 +127,8 @@ unix:!macx {
 # Linux only wants it when linux-gpib is absent AND libusb is actually there.
 macx|win32: USERMODE_NI_GPIB = 1
 unix:!macx:!contains(DEFINES, HAVE_LINUX_GPIB):!isEmpty(HAS_LIBUSB): USERMODE_NI_GPIB = 1
-!contains(DEFINES, HAVE_NI4882):!isEmpty(USERMODE_NI_GPIB) {
+# Windows has both, and createGPIBPort() in gpib.h chooses.
+win32|!contains(DEFINES, HAVE_NI4882):!isEmpty(USERMODE_NI_GPIB) {
     DEFINES += HAVE_USERMODE_NI_GPIB
     INCLUDEPATH += usermode-linux-gpib usermode-linux-gpib/linux-gpib
     QMAKE_CFLAGS += -Wno-unused-function -Wno-visibility

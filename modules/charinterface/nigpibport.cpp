@@ -53,6 +53,10 @@ XNIUsermodeGPIBBoardPort::open(const XCharInterface *intf) {
         //what it held was an unrelated call's ("Invalid argument", 2026-10-17).
         XString msg = i18n("NI USB-GPIB: ");
         msg += m_drv->lastError();
+#ifdef _WIN32
+        //\sa createGPIBPort()
+        msg += XString(i18n(" (NI4882.DLL of NI-488.2 was not found, so that KAME's own driver was used. It needs the adapter bound to WinUSB.)"));
+#endif
         errno = 0;
         throw XInterface::XCommError(msg, __FILE__, __LINE__);
     }

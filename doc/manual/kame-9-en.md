@@ -253,7 +253,7 @@ Install Qt 6.10 or later (including the llvm-mingw64 configuration). https://www
 
 Several Qt versions may coexist: the launcher takes the highest one it finds and caches the choice in qtdir.txt. To pin a different one, put the full path of that kit's Qt6Core.dll in qtdir.txt. If your Qt is somewhere unusual, set QTROOT to the folder holding the version directories (e.g. `set QTROOT=D:\Qt`), which also skips the search entirely.
 
-When using NI GPIB, install the National Instruments 488.2 driver (without removing ANSI C support or Direct Entry).
+When using NI GPIB, install the National Instruments 488.2 driver. KAME uses it wherever it is installed. Without it, KAME opens an NI USB-GPIB adapter by itself, but only one bound to WinUSB (e.g. with Zadig) instead of NI's driver.
 
 When using DAQmx, install the National Instruments DAQmx driver (without removing ANSI C support).
 
