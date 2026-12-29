@@ -357,8 +357,8 @@ Not covered:
   - If it goes on in the same way in either case, no example is known that does not end, and there is no proof either.
 
 **Not proved here:** that the rule holds for the transactions inside as well.  In the C++, one takes over the start
-time of `t` once that has tagged a node, as it does when it has to try again (priority `NORMAL` or `HIGHEST`).  But it clears
-its own tags when it ends.  Before 492c6f259 no tag stayed on a node that only the transactions inside looked at, so that others
+time of `t` (priority `NORMAL` or `HIGHEST`; before 74b321e83 only once `t` had tagged a node, which can fail where an older
+transaction has).  But it clears its own tags when it ends.  Before 492c6f259 no tag stayed on a node that only the transactions inside looked at, so that others
 could go on writing there; no example is known where `t` did not end for that.  From 492c6f259 on, `t` itself looks at all these
 nodes before it starts a transaction inside (`livePacket()`), and after 64 retries it tags each of them first, with priority.
 `transaction_claim_all_test` tests it.  Two transactions that raise the numbers of each other in turn come to an
