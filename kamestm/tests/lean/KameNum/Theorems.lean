@@ -143,10 +143,10 @@ variable {H : History k v K} {ord : Fin n → List (Fin n)} {i0 : Nat}
 /-- **Theorem 80 (theorem 74 with the transactions that `insert()` runs inside).**  `t` runs `code` from step `i0` on, and
 the threads in `G` do the transactions inside it (`Nests`).  If no transaction of `t` ever ends, there is a node that `t` or
 a transaction inside it looks at again and again, and that threads outside write to again and again. -/
-theorem nested_or_fought {t : Fin k} {G : Fin k → Prop} {x : Fin n} {code : Closure n β} (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t)
+theorem nested_or_fought {t : Fin k} {G : Fin k → Prop} {x : Fin n} {code : Closure n β} (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j ∧ Fam t G (H.who j))
     (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : H.Sane t i0) (hord : ∀ a c, c ∈ ord a) (never : ¬ H.Done t i0) :
     ∃ a, (∀ i, ∃ j, i ≤ j ∧ Fam t G (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a) ∧
-      ∀ i, ∃ j, i ≤ j ∧ ¬ Fam t G (H.who j) ∧ Writes H j a := nests_end h often hac hs hord never
+      ∀ i, ∃ j, i ≤ j ∧ ¬ Fam t G (H.who j) ∧ Writes H j a := nests_end h ⟨0, fun _ _ => trivial⟩ often hac hs hord never
 
 /-- **Theorem 81 (theorem 75 with the transactions that `insert()` runs inside).**  `S` are the threads that run a
 transaction at step `i0`, and `G t` are those for the transactions inside that of `t`.  The rule is that of 75, for `t`
@@ -154,7 +154,7 @@ together with these: if all that are older than `t` have ended and `t` does not,
 to the nodes that `t` or a transaction inside it looks at again and again.  Then each thread in `S` ends its
 transaction, with a commit or an exception.  If that transaction does not change the shape, it is with a commit. -/
 theorem all_nested_end {S : Fin k → Prop} {G : Fin k → Fin k → Prop} {age : Fin k → Nat}
-    (runs : ∀ t, S t → ¬ H.Done t i0 → (∀ i, ∃ j, i ≤ j ∧ H.who j = t) ∧
+    (runs : ∀ t, S t → ¬ H.Done t i0 → (∀ i, ∃ j, i ≤ j ∧ Fam t (G t) (H.who j)) ∧
       (((∀ u, ¬ G t u) ∧ ∃ code, H.Runs ord t code i0) ∨ ∃ x code, Nests H ord t (G t) x code i0))
     (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : ∀ t, S t → H.Sane t i0) (hord : ∀ a c, c ∈ ord a)
     (rule : ∀ t, S t → ¬ H.Done t i0 → (∀ u, S u → age u < age t → H.Done u i0) →
@@ -168,15 +168,7 @@ theorem all_nested_end {S : Fin k → Prop} {G : Fin k → Fin k → Prop} {age 
     | succ m ih =>
       intro t hm ht
       refine Classical.byContradiction fun hn => ?_
-      have key : ∃ a, (∀ i, ∃ j, i ≤ j ∧ Fam t (G t) (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a) ∧
-          ∀ i, ∃ j, i ≤ j ∧ ¬ Fam t (G t) (H.who j) ∧ Writes H j a := by
-        obtain ⟨often, ⟨hG, code, h⟩ | ⟨x, code, h⟩⟩ := runs t ht hn
-        · obtain ⟨a, h1, h2⟩ := looks_or_fought h often hac (hs t ht) hord hn
-          refine ⟨a, fun i => ?_, fun i => ?_⟩
-          · obtain ⟨j, h3, h4, h5⟩ := h1 i; subst h4; exact ⟨j, h3, .inl rfl, .inl h5⟩
-          · obtain ⟨j, h3, h4, h5⟩ := h2 i; exact ⟨j, h3, fun h => h.elim h4 (hG _), h5⟩
-        · exact nests_end h often hac (hs t ht) hord hn
-      obtain ⟨a, h1, h2⟩ := key
+      obtain ⟨a, h1, h2⟩ := fought (runs t ht hn).1 (runs t ht hn).2 hac (hs t ht) hord hn
       obtain ⟨i, hi⟩ := rule t ht hn (fun u hu hl => ih u (Nat.lt_of_lt_of_le hl (Nat.le_of_lt_succ hm)) hu) a h1
       obtain ⟨j, hj, h3, h4⟩ := h2 i
       exact hi j hj h3 h4

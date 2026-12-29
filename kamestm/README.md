@@ -431,8 +431,8 @@ For progress also:
    negotiation for finite cases (Layer 2, below).  In 9.2 beta itself, another
    thread that comes in at exactly the wrong moment every time can prevent it; this
    was seen only in a test made for it.  Later versions have a rule against that
-   (`KAME_STM_CLAIM_ALL_RETRIES`).  That the same goes for the transactions that
-   `insert()` runs inside another one was checked by reading only.
+   (`KAME_STM_CLAIM_ALL_RETRIES`).  From 492c6f259 on, the rule also covers the nodes that
+   only a transaction which `insert()` runs inside another one looks at.
 5. **Threads keep running.**  No lock is held during a transaction, but one of
    priority `NORMAL` or `HIGHEST` that has claimed privilege on a node keeps it until
    it ends.  If its thread is stopped for good, others that need that node wait

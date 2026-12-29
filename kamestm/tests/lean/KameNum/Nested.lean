@@ -57,9 +57,11 @@ def InTry (t : Fin k) (b i : Nat) : Prop := b < i ∧ ((H.r b).th t).pc = .idle 
 /-- Step `i` writes to the node `a`: its wrapper or the serial of that changes. -/
 def Writes (i : Nat) (a : Fin n) : Prop := (H.r (i + 1)).mem.link a ≠ (H.r i).mem.link a ∨ (H.r (i + 1)).ser a ≠ (H.r i).ser a
 
-/-- In the steps `P`, no thread outside writes to a node that `t` or a transaction inside it looks at in these steps. -/
-def Undisturbed (ord : Fin n → List (Fin n)) (t : Fin k) (G : Fin k → Prop) (P : Nat → Prop) : Prop :=
-  ∀ m m' a, P m → P m' → ¬ Fam t G (H.who m) → Fam t G (H.who m') → Touches ord ((H.r m').th (H.who m')).pc (H.ch m') a → ¬ Writes H m a
+/-- In the steps `P`, no thread outside writes to a node that `t` or a transaction inside it looks at in these steps.  And no access
+fails: `ok m` says so for the step `m`.  In this model an access is one step and cannot fail, so that this holds always; it is there
+for a model where it can. -/
+def Undisturbed (ord : Fin n → List (Fin n)) (t : Fin k) (G : Fin k → Prop) (P : Nat → Prop) (ok : Nat → Prop := fun _ => True) : Prop :=
+  (∀ m, P m → ok m) ∧ ∀ m m' a, P m → P m' → ¬ Fam t G (H.who m) → Fam t G (H.who m') → Touches ord ((H.r m').th (H.who m')).pc (H.ch m') a → ¬ Writes H m a
 
 /-- `Reads H u i a s`: at step `i`, the thread `u` gets a packet that shows `s` for the node `a`. -/
 inductive Reads (u : Fin k) : Nat → Fin n → Shown n β → Prop where
@@ -113,14 +115,15 @@ def Raises (t : Fin k) (G : Fin k → Prop) (x : Fin n) (cs : List (Call n β)) 
 /-- From step `i0` on, `t` runs the transaction `code` on the node `x` again and again until it ends, and the threads in `G` do
 the transactions inside it, which are those of `insert()`.  As in `Runs`, what the C++ does is only said where no thread
 outside interferes. -/
-structure Nests (ord : Fin n → List (Fin n)) (t : Fin k) (G : Fin k → Prop) (x : Fin n) (code : Closure n β) (i0 : Nat) : Prop where
+structure Nests (ord : Fin n → List (Fin n)) (t : Fin k) (G : Fin k → Prop) (x : Fin n) (code : Closure n β) (i0 : Nat)
+    (ok : Nat → Prop := fun _ => True) : Prop where
   /-- `t` begins at `i0`. -/
   idle : ((H.r i0).th t).pc = .idle
   /-- `t` takes the steps of the C++, as in `Runs` (theorem 74). -/
-  steps : ∀ i, i0 ≤ i → H.who i = t → H.Calm ord t i →
+  steps : ∀ i, i0 ≤ i → H.who i = t → H.Calm ord t i → ok i →
     ∃ tx, loop ord tx ((H.r i).at t) = some ((H.r (i + 1)).at t, H.ev i) ∧ (((H.r i).th t).pc ≠ .idle → H.ch i = hand ord ((H.r i).at t))
   /-- When `t` has its `Snapshot`, at step `j`, it does what `code` says. -/
-  does : ∀ b j tx q, i0 ≤ b → InTry H t b j → H.who j = t → H.ev j = .snapshot tx q → Undisturbed H ord t G (InTry H t b) →
+  does : ∀ b j tx q, i0 ≤ b → InTry H t b j → H.who j = t → H.ev j = .snapshot tx q → Undisturbed H ord t G (InTry H t b) ok →
     ∃ out, tx = code.does x q out ∧
     -- `R`: where it looks outside.  What `out` is elsewhere does not matter.
     (∃ R : Nat → Fin n → Prop, (∀ out', (∀ m a, R m a → out' m a = out m a) → code (q.view x) (q.lists x) out' = code (q.view x) (q.lists x) out) ∧
@@ -137,10 +140,10 @@ structure Nests (ord : Fin n → List (Fin n)) (t : Fin k) (G : Fin k → Prop) 
   still : ∀ i, i0 ≤ i → H.who i = t → ∀ u, G u → ((H.r i).th u).pc = .idle
   /-- If a transaction inside writes to shared memory, one commits in this try.  (Otherwise there was nothing to raise.)
   Looking outside writes nothing. -/
-  commits : ∀ b i a, i0 ≤ b → InTry H t b i → Undisturbed H ord t G (InTry H t b) → G (H.who i) → Writes H i a →
+  commits : ∀ b i a, i0 ≤ b → InTry H t b i → Undisturbed H ord t G (InTry H t b) ok → G (H.who i) → Writes H i a →
     ∃ i' tx', InTry H t b i' ∧ G (H.who i') ∧ H.ev i' = .commit tx'
   /-- There is an end to what `code` does in one try: it makes a finite number of calls, and each transaction inside ends
   (theorem 74). -/
-  finite : ∀ b i1, i0 ≤ b → (∀ i, b < i → InTry H t b i) → Undisturbed H ord t G (i1 ≤ ·) → ∃ i2, ∀ m, i2 ≤ m → ¬ G (H.who m)
+  finite : ∀ b i1, i0 ≤ b → (∀ i, b < i → InTry H t b i) → Undisturbed H ord t G (i1 ≤ ·) ok → ∃ i2, ∀ m, i2 ≤ m → ¬ G (H.who m)
 end
 end KameNum

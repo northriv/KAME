@@ -406,7 +406,7 @@ theorem raises_alike {S : Fin n → Prop} (R : FamRun H (Fam t G) S T) {cs : Lis
   rw [← R.commit hi (.inr hF) he] at f1 f2
   exact ⟨f1, f2⟩
 
-theorem nests_end (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t) (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i)))
+theorem nests_end {ok : Nat → Prop} (h : Nests H ord t G x code i0 ok) (hok : ∃ i, ∀ j, i ≤ j → ok j) (often : ∀ i, ∃ j, i ≤ j ∧ Fam t G (H.who j)) (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i)))
     (hs : H.Sane t i0) (hord : ∀ a c, c ∈ ord a) (never : ¬ H.Done t i0) :
     ∃ a, (∀ i, ∃ j, i ≤ j ∧ Fam t G (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a) ∧ ∀ i, ∃ j, i ≤ j ∧ ¬ Fam t G (H.who j) ∧ Writes H j a := by
   refine Classical.byContradiction fun hno => ?_
@@ -419,15 +419,34 @@ theorem nests_end (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j
     · exact Classical.byContradiction fun h2 => h1 ⟨i, fun j hj => .inr fun j' hj' h3 => h2 ⟨j', by omega, h3⟩⟩
   have h2 : ∀ m m' a, T0 ≤ m → T0 ≤ m' → ¬ Fam t G (H.who m) → Fam t G (H.who m') → Touches ord ((H.r m').th (H.who m')).pc (H.ch m') a → ¬ Writes H m a :=
     fun m m' a hm hm' hF hF' ha hw => (h1 a T0 (Nat.le_refl _)).elim (fun h3 => h3 m' hm' ⟨hF', ha⟩) fun h3 => h3 m hm ⟨hF, hw⟩
+  obtain ⟨T1, hok⟩ := hok
+  -- each transaction inside ends, so that `t` itself has its turn again and again
+  have often : ∀ i, ∃ j, i ≤ j ∧ H.who j = t := by
+    refine Classical.byContradiction fun h3 => ?_
+    obtain ⟨B, hB⟩ := Classical.not_forall.mp h3
+    have hB : ∀ j, B ≤ j → H.who j ≠ t := fun j hj e => hB ⟨j, hj, e⟩
+    obtain ⟨j, hj, hF⟩ := often (max B i0)
+    obtain ⟨b, _, _, _, hb, h5, _⟩ := h.within j (by omega) (hF.resolve_left (hB j (by omega)))
+    have stay : ∀ m, j ≤ m → ((H.r m).th t).pc = ((H.r j).th t).pc := fun m hm => by
+      induction hm with
+      | refl => rfl
+      | @step m hm ih => exact (hist_stay (hB m (by have : j ≤ m := hm; omega))).trans ih
+    obtain ⟨i2, h7⟩ := h.finite b (max T0 T1) hb (fun i hi => ⟨hi, h5.2.1, fun m h7 h8 => by
+      by_cases h9 : m ≤ j
+      · exact h5.2.2 m h7 h9
+      · rw [stay m (by omega)]; exact h5.2.2 j h5.1 (Nat.le_refl _)⟩)
+      ⟨fun m hm => hok m (Nat.le_trans (Nat.le_max_right _ _) hm), fun m m' a hm hm' => h2 m m' a (Nat.le_trans (Nat.le_max_left _ _) hm) (Nat.le_trans (Nat.le_max_left _ _) hm')⟩
+    obtain ⟨j', hj', hF'⟩ := often (max i2 B)
+    exact h7 j' (by omega) (hF'.resolve_left (hB j' (by omega)))
   by_cases hidle : ∀ B, ∃ i, B ≤ i ∧ ((H.r i).th t).pc = .idle
   · -- `t` tries again and again
-    obtain ⟨T, hT, hTw, hTi⟩ := idle_moves often hidle (max T0 i0)
+    obtain ⟨T, hT, hTw, hTi⟩ := idle_moves often hidle (max (max T0 i0) T1)
     let S : Fin n → Prop := fun a => ∃ j, T0 ≤ j ∧ Fam t G (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a
     have hS : ∀ i, T ≤ i → Fam t G (H.who i) → ∀ a, Touches ord ((H.r i).th (H.who i)).pc (H.ch i) a → S a := fun i hi hF a ha => ⟨i, by omega, hF, ha⟩
     have hq : ∀ i, T ≤ i → ¬ Fam t G (H.who i) → ∀ a, S a → (H.r (i + 1)).mem.link a = (H.r i).mem.link a ∧ (H.r (i + 1)).ser a = (H.r i).ser a := fun i hi hF a ⟨j, h3, h4, h5⟩ =>
       ⟨Classical.byContradiction fun h6 => h2 i j a (by omega) h3 hF h4 h5 (.inl h6), Classical.byContradiction fun h6 => h2 i j a (by omega) h3 hF h4 h5 (.inr h6)⟩
     obtain ⟨R⟩ := exists_fam x hS hq
-    have calm : ∀ {b}, T ≤ b → Undisturbed H ord t G (InTry H t b) := fun {b} hb m m' a h3 h4 => h2 m m' a (by have := h3.1; omega) (by have := h4.1; omega)
+    have calm : ∀ {b}, T ≤ b → Undisturbed H ord t G (InTry H t b) ok := fun {b} hb => ⟨fun m h3 => hok m (by have := h3.1; omega), fun m m' a h3 h4 => h2 m m' a (by have := h3.1; omega) (by have := h4.1; omega)⟩
     have starts : ∀ {b i}, T ≤ b → InTry H t b i → ∀ u, Fam t G u → ((H.r b).th u).pc = .idle := fun {b i} hb h3 u hu => by
       have hw : H.who b = t := Classical.byContradiction fun hw => h3.2.2 (b + 1) (by omega) (by have := h3.1; omega) (by rw [hist_stay hw]; exact h3.2.1)
       exact hu.elim (fun e => by rw [e]; exact h3.2.1) fun hu => h.still b (by omega) hw u hu
@@ -521,7 +540,7 @@ theorem nests_end (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j
     -- so the code does the same at every try
     let out1 : Nat → Fin n → Shown n β := fun _ a => ((R.W I).val a, (R.W I).kid a)
     refine hno (alone_ends (i0 := i0) (B := I) (c := .looks x fun view lists => (startCode (code view lists out1).1, (code view lists out1).2.flatMap (Call.ops x)))
-      (by omega) (fun i hi hw => ⟨h.steps i (by omega) hw, fun tx q he => ?_⟩) often hac hs hord never quiet')
+      (by omega) (fun i hi hw => ⟨fun hc => h.steps i (by omega) hw hc (hok i (by omega)), fun tx q he => ?_⟩) often hac hs hord never quiet')
     obtain ⟨b, hbi, hb⟩ : ∃ b, I ≤ b ∧ InTry H t b i := by
       have h2 : ((H.r i).th t).pc ≠ .idle := fun h2 => by
         obtain ⟨m', h3⟩ := hist_mine hw
@@ -548,8 +567,9 @@ theorem nests_end (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j
       by_cases h5 : m ≤ max B (i0 + 1)
       · exact hb.2.2 m h3 h5
       · exact hB m (by omega)⟩
-    obtain ⟨B1, h3⟩ := h.finite b T0 hbi hb' h2
-    let B2 := max (max B i0) B1
+    obtain ⟨B1, h3⟩ := h.finite b (max T0 T1) hbi hb' ⟨fun m hm => hok m (Nat.le_trans (Nat.le_max_right _ _) hm),
+      fun m m' a hm hm' => h2 m m' a (Nat.le_trans (Nat.le_max_left _ _) hm) (Nat.le_trans (Nat.le_max_left _ _) hm')⟩
+    let B2 := max (max (max B i0) B1) T1
     obtain ⟨tx, h4⟩ := tx_some (hB B2 (by omega)) hist_ne_crashed
     have stay : ∀ i, B2 ≤ i → ((H.r i).th t).pc.tx = some tx := fun i hi => by
       induction hi with
@@ -560,10 +580,21 @@ theorem nests_end (h : Nests H ord t G x code i0) (often : ∀ i, ∃ j, i ≤ j
         · obtain ⟨m', h5⟩ := hist_mine hw
           exact (step_stay h5 ih).1.resolve_right fun h6 => h6.elim (hB (i + 1) (by have : B2 ≤ i := hi; omega)) hist_ne_crashed
         · rw [hist_stay hw]; exact ih
-    refine hno (alone_ends (i0 := i0) (B := B2) (c := .same tx) (by omega) (fun i hi hw => ⟨h.steps i (by omega) hw, fun tx' q he => ?_⟩) often hac hs hord never fun i hi hF => absurd hF (h3 i (by omega)))
+    refine hno (alone_ends (i0 := i0) (B := B2) (c := .same tx) (by omega) (fun i hi hw => ⟨fun hc => h.steps i (by omega) hw hc (hok i (by omega)), fun tx' q he => ?_⟩) often hac hs hord never fun i hi hF => absurd hF (h3 i (by omega)))
     obtain ⟨m', h5⟩ := hist_mine hw
     rw [he] at h5
     have h6 := (snapshot_from h5).1
     rw [stay i hi] at h6; cases h6; rfl
+
+/-- For code that has transactions inside, and for code that has none. -/
+theorem fought (often : ∀ i, ∃ j, i ≤ j ∧ Fam t G (H.who j)) (runs : ((∀ u, ¬ G u) ∧ ∃ code, H.Runs ord t code i0) ∨ ∃ x code, Nests H ord t G x code i0)
+    (hac : ∀ i, Acyclic (replay ⟨v, K⟩ (H.events i))) (hs : H.Sane t i0) (hord : ∀ a c, c ∈ ord a) (never : ¬ H.Done t i0) :
+    ∃ a, (∀ i, ∃ j, i ≤ j ∧ Fam t G (H.who j) ∧ Touches ord ((H.r j).th (H.who j)).pc (H.ch j) a) ∧ ∀ i, ∃ j, i ≤ j ∧ ¬ Fam t G (H.who j) ∧ Writes H j a := by
+  obtain ⟨hG, code, h⟩ | ⟨x, code, h⟩ := runs
+  · obtain ⟨a, h1, h2⟩ := looks_or_fought h (fun i => (often i).imp fun _ h => ⟨h.1, h.2.resolve_right (hG _)⟩) hac hs hord never
+    refine ⟨a, fun i => ?_, fun i => ?_⟩
+    · obtain ⟨j, h3, h4, h5⟩ := h1 i; subst h4; exact ⟨j, h3, .inl rfl, .inl h5⟩
+    · obtain ⟨j, h3, h4, h5⟩ := h2 i; exact ⟨j, h3, fun h => h.elim h4 (hG _), h5⟩
+  · exact nests_end h ⟨0, fun _ _ => trivial⟩ often hac hs hord never
 end
 end KameNum
