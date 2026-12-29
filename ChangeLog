@@ -1,4 +1,21 @@
 * Tue Dec 29 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
+- Release 9.2.1.
+- Windows: NI-488.2 is back.  It was compiled in only where the building PC had
+  NI's header, and that of 9.2 had not.  KAME's own driver was left, which goes
+  through libusb and cannot open an NI USB-GPIB adapter that NI's driver holds
+  (LIBUSB_ERROR_NOT_SUPPORTED).  Every Windows build has both now, needs
+  nothing of NI's, and takes NI-488.2 wherever NI4882.DLL is found at run time.
+  Where it is found but does not load, e.g. until the PC is restarted after its
+  installation, Windows' reason is shown.
+- Windows: NI-DAQmx is back, which the binary of 9.2 lacked for the same reason.
+  It still needs NI's header on the building PC.
+- STM: a transaction inside insert() always has the time stamp of the outer
+  one.  It could give way to transactions younger than that.
+- tools/release_check: a check of what is handed out: the names and files of the
+  Windows zip, its DLLs and what they take from Qt, NI-488.2 and NI-DAQmx, and
+  KAME started from each launcher; a script does the last on macOS and Linux.
+
+* Tue Dec 29 2026 Kentaro Kitagawa <kitag@issp.u-tokyo.ac.jp>
 - Release 9.2.
 - Windows: kame.exe closed its files with Ruby's fclose().  Ruby's DLL
   exports its wrappers under the C names (fclose, write, getenv, Sleep...),

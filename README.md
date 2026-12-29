@@ -2,7 +2,7 @@
 
 [![License: GPL v2+](https://img.shields.io/badge/License-GPL%20v2%2B-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
 [![GitHub](https://img.shields.io/badge/GitHub-northriv%2FKAME-181717?logo=github)](https://github.com/northriv/KAME)
-[![Version](https://img.shields.io/badge/version-9.2-green)]()
+[![Version](https://img.shields.io/badge/version-9.2.1-green)]()
 [![arXiv](https://img.shields.io/badge/arXiv-2608.12024-b31b1b.svg)](https://arxiv.org/abs/2608.12024)
 
 KAME is an open-source, multi-threaded program for automated physical property measurements,
@@ -73,6 +73,14 @@ Builds before 8.6.1 carry the double-allocation defect described under 8.6.1 in 
 | **Resistance measurement** | Four-terminal with polarity switching; Python-based 4-terminal (simple and multi-current variants) |
 
 ---
+
+## What's New in 9.2.1
+
+- **Windows: NI-488.2 and NI-DAQmx are back.** The Windows binary of 9.2 was
+  built without either: an NI USB-GPIB adapter was opened through libusb, which
+  fails with `LIBUSB_ERROR_NOT_SUPPORTED` while NI's driver holds it, and there
+  were no NI-DAQ drivers. Every Windows build has NI-488.2 now, and uses it
+  wherever it is installed. On macOS and Linux nothing changes for either.
 
 ## What's New in 9.2
 
@@ -251,6 +259,10 @@ wait queues, USB URBs — with POSIX/libusb or Win32 equivalents.
 The result is a standalone executable that speaks to NI USB-B, USB-HS, USB-HS+, KUSB-488A,
 and MC USB-488 adapters on macOS, Linux, and Windows without installing a kernel module or
 any proprietary driver. On macOS this is the only viable path for USB-GPIB on Apple Silicon.
+
+On Windows, KAME uses **NI-488.2** wherever it is installed (`NI4882.DLL` is looked for at run
+time), and the usermode driver only where it is not: an adapter that NI's driver holds cannot be
+opened through libusb, so the latter needs the adapter bound to WinUSB (e.g. with Zadig).
 
 ### Python Integration
 
