@@ -1549,10 +1549,13 @@ Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, const Node &above
     }
     if(( *found)->m_number > number)
         return;
-    local_shared_ptr<Packet> packet = *in_tree(true);
-    packet->m_number = ++number;
+    //Those below come first.  If one of them throws, and the program catches that and goes on
+    //with \a tr, the numbers raised so far are in order.
+    ++number;
+    local_shared_ptr<Packet> packet = *found;
     for(int i = 0; i < packet->size(); ++i)
         ( *packet->subnodes())[i]->raiseNumber(tr, parent, *this, number);
+    ( *in_tree(true))->m_number = number; //\a packet may have been copied meanwhile.
 }
 template <class XN>
 bool
