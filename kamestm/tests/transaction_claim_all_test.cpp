@@ -212,8 +212,34 @@ static void claims() {
 #endif
 }
 
+//insert() looks at nodes outside the tree of its transaction, and raises their
+//numbers in another transaction inside.  Nobody may write there from then on,
+//also after that one has ended.
+static void stays_after_insert() {
+    Sp holder(make()), child(make()), below(make()), root(make());
+    child->insert(below);
+    holder->insert(child);
+    {
+        Snapshot shot( *holder); //the packets of the others are in that of holder.
+    }
+    {
+        Transaction tr( *root);
+        tr.m_retries.count = KAME_STM_CLAIM_ALL_RETRIES;
+        ++tr;
+        expect("nothing is stamped before", !NC::is_active_stamp(stamp(child)));
+        root->insert(tr, child); //younger than child: this raises the numbers of child and below.
+        expect("the child stays claimed", privileged(child, tr));
+        expect("the node below it, too", privileged(below, tr));
+        expect("the one that has their packets, too", privileged(holder, tr));
+        expect("it is committed", tr.commit());
+    }
+    expect("the stamps are taken away after insert()", !NC::is_active_stamp(stamp(child))
+        && !NC::is_active_stamp(stamp(below)) && !NC::is_active_stamp(stamp(holder)));
+}
+
 int main() {
     claims();
+    stays_after_insert();
     for(auto priority: {Transactional::Priority::NORMAL, Transactional::Priority::HIGHEST}) {
         printf("%s\n", (priority == Transactional::Priority::HIGHEST) ? "HIGHEST" : "NORMAL");
         cut_in_every_time(priority);

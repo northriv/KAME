@@ -1473,7 +1473,7 @@ Node<XN>::changedPacket(const Packet &packet) const noexcept {
 }
 template <class XN>
 const typename Node<XN>::Packet &
-Node<XN>::packetSeenBy(const Transaction<XN> &tr, local_shared_ptr<Packet> &live) const {
+Node<XN>::packetSeenBy(Transaction<XN> &tr, local_shared_ptr<Packet> &live) const {
     if(auto *changed = changedPacket( *tr.m_packet))
         return *changed;
     for(auto i = tr.m_list_changes.size(); i > 0; --i) {
@@ -1481,18 +1481,34 @@ Node<XN>::packetSeenBy(const Transaction<XN> &tr, local_shared_ptr<Packet> &live
             if(auto *changed = changedPacket( *released))
                 return *changed;
     }
-    {
-        scoped_atomic_view<PacketWrapper> wrapper( *m_link);
-        if(wrapper && wrapper->hasPriority()) //as a new node.
-            live = wrapper->packet();
-    }
-    if( !live)
-        live = Snapshot<XN>( *this, false).m_packet; //This node only: nothing is bundled.
+    live = livePacket(tr);
     return *live;
 }
 template <class XN>
+local_shared_ptr<typename Node<XN>::Packet>
+Node<XN>::livePacket(Transaction<XN> &tr) const {
+    tr.claim_to_look(m_link);
+    {
+        scoped_atomic_view<PacketWrapper> wrapper( *m_link);
+        if(wrapper && wrapper->hasPriority()) //as a new node.
+            return wrapper->packet();
+    }
+    //snapshot() replaces these two of \a tr, the rest is for the negotiation.
+    struct Restore {
+        Transaction<XN> &tr;
+        local_shared_ptr<Packet> packet;
+        const int64_t serial;
+        ~Restore() {
+            tr.m_packet.swap(packet);
+            tr.m_serial = serial;
+        }
+    } mine{tr, tr.m_packet, tr.m_serial};
+    snapshot(static_cast<Snapshot<XN> &>(tr), false);
+    return tr.m_packet;
+}
+template <class XN>
 bool
-Node<XN>::leadsTo(const Packet &packet, const Node &target, uint64_t number, const Transaction<XN> &tr,
+Node<XN>::leadsTo(const Packet &packet, const Node &target, uint64_t number, Transaction<XN> &tr,
     std::unordered_set<const Node *> &seen) {
     if((packet.m_number > number) || (packet.size() && !seen.insert( &packet.node()).second))
         return false;
@@ -1513,7 +1529,7 @@ Node<XN>::leadsTo(const Packet &packet, const Node &target, uint64_t number, con
 }
 template <class XN>
 bool
-Node<XN>::leadsTo(const Node &target, uint64_t number, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const {
+Node<XN>::leadsTo(const Node &target, uint64_t number, Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const {
     if(this == &target)
         return true;
     if(seen.count(this))
@@ -1559,7 +1575,7 @@ Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, const Node &above
 }
 template <class XN>
 bool
-Node<XN>::leadsBackTo(const Node &target, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const {
+Node<XN>::leadsBackTo(const Node &target, Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const {
     if(this == &target)
         return true;
     if( !seen.insert(this).second)
@@ -1568,12 +1584,10 @@ Node<XN>::leadsBackTo(const Node &target, const Transaction<XN> &tr, std::unorde
         if((x.parent == m_link) && x.child->leadsBackTo(target, tr, seen))
             return true;
     }
-    Snapshot<XN> shot( *this, false); //This node only: nothing is bundled.
-    if(shot.size()) {
-        for(auto &&child: *shot.list()) {
-            if(child->leadsBackTo(target, tr, seen))
-                return true;
-        }
+    auto live = livePacket(tr);
+    for(int i = 0; i < live->size(); ++i) {
+        if(( *live->subnodes())[i]->leadsBackTo(target, tr, seen))
+            return true;
     }
     return false;
 }

@@ -1533,15 +1533,19 @@ private:
     //! \param[in,out] seen The nodes whose lists have been looked through.  Each is once only:
     //! with several parents per node, the ways down to it can be too many to follow.
     //! \sa insert().
-    bool leadsTo(const Node &target, uint64_t number, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const;
+    bool leadsTo(const Node &target, uint64_t number, Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const;
     //! Same, for the nodes in the list of \a packet.
-    static bool leadsTo(const Packet &packet, const Node &target, uint64_t number, const Transaction<XN> &tr,
+    static bool leadsTo(const Packet &packet, const Node &target, uint64_t number, Transaction<XN> &tr,
         std::unordered_set<const Node *> &seen);
     //! finds the packet of this node, if the transaction of \a packet may have changed its list.
     const Packet *changedPacket(const Packet &packet) const noexcept;
     //! The packet of this node, for its list and its number, as \a tr sees it.
     //! \param[out] live holds it if it is not in \a tr.
-    const Packet &packetSeenBy(const Transaction<XN> &tr, local_shared_ptr<Packet> &live) const;
+    const Packet &packetSeenBy(Transaction<XN> &tr, local_shared_ptr<Packet> &live) const;
+    //! The packet of this node now, whatever \a tr has changed.  This node only: nothing is bundled.
+    //! It is \a tr that looks, not a Snapshot inside it: with its rank and the count of its retries,
+    //! and the stamps stay until it ends.  So nobody goes on changing what each attempt has to look at.
+    local_shared_ptr<Packet> livePacket(Transaction<XN> &tr) const;
     //! Makes the number of this node larger than \a number, and those of the nodes below follow.
     //! What is not in the tree of \a tr is changed by another transaction, at once.
     //! \param[in] parent Where \a tr inserts.  \throw std::invalid_argument if it is found below.
@@ -1549,7 +1553,7 @@ private:
     void raiseNumber(Transaction<XN> &tr, const Node &parent, const Node &above, uint64_t number);
     //! \return True if \a target is this node, or is below it by the lists of now and all
     //! that this attempt has inserted, even if it has released a link between.
-    bool leadsBackTo(const Node &target, const Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const;
+    bool leadsBackTo(const Node &target, Transaction<XN> &tr, std::unordered_set<const Node *> &seen) const;
 //	static void fetchSubpackets(std::deque<local_shared_ptr<PacketWrapper> >  &subwrappers,
 //		const local_shared_ptr<Packet> &packet);
     //! Intermediate commit: a new packet with the same contents for the root of \a tr.
