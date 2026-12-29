@@ -1447,7 +1447,7 @@ private:
 // the live tree with all that this attempt has inserted, the pair at hand included
 // (leadsBackTo()), even if the transaction has released a link between: each
 // attempt would raise the number that the next one starts from.  Otherwise it
-// comes to an end: theorem 76 in tests/lean.
+// comes to an end: theorems 76 and 80 in tests/lean.
 //
 // The lists are those the transaction sees.  Its own packets differ from the
 // live ones only where it has changed a list, and every packet from its root to
@@ -1539,9 +1539,10 @@ Node<XN>::raiseNumber(Transaction<XN> &tr, const Node &parent, const Node &above
         local_shared_ptr<Packet> live;
         if(packetSeenBy(tr, live).m_number > number)
             return;
-        //Without a release() in this attempt, insert() has already looked.
+        //insert() has looked by the numbers.  Those in the packets of \a tr may be too small for
+        //what this attempt has inserted before, so that leadsTo() may have missed a way back.
         std::unordered_set<const Node *> seen;
-        if(tr.m_has_released && leadsBackTo(above, tr, seen))
+        if(leadsBackTo(above, tr, seen))
             below_until_commit();
         iterate_commit([&](Transaction<XN> &tr_here) { raiseNumber(tr_here, parent, above, number); });
         return;
@@ -1732,7 +1733,6 @@ template <class XN>
 bool
 Node<XN>::release(Transaction<XN> &tr, const shared_ptr<XN> &var) {
     ScopedLookupMemoInvalidate<XN> _memo_guard(tr);
-    tr.m_has_released = true;
     local_shared_ptr<Packet> packet = reverseLookup(tr.m_packet, true, tr.m_serial, true);
     if( !packet->size())
         lookupFailure(); //\a var is no child of ours, and an empty list has no subpackets to copy.

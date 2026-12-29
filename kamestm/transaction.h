@@ -2689,7 +2689,7 @@ public:
     Transaction(Transaction&&x) : Snapshot<XN>(static_cast<Snapshot<XN>&&>(x)),
         m_oldpacket(std::move(x.m_oldpacket)), m_multi_nodal(x.m_multi_nodal),
         m_messages(std::move(x.m_messages)), m_list_changes(std::move(x.m_list_changes)),
-        m_inserted(std::move(x.m_inserted)), m_has_released(x.m_has_released),
+        m_inserted(std::move(x.m_inserted)),
         m_oneup(std::move(x.m_oneup)) {
         this->m_tagged_linkages.take(x.m_tagged_linkages);
         this->m_registered_privileged = (bool)x.m_registered_privileged;
@@ -2839,7 +2839,6 @@ private:
         m_messages.clear();
         m_list_changes.clear();
         m_inserted.clear();
-        m_has_released = false;
         // m_oneup is still held from ctor; nested-safe AcquireOneCount
         // means we must not re-acquire on every retry.
         this->m_packet->node().snapshot( *this, m_multi_nodal);
@@ -2873,7 +2872,6 @@ private:
         shared_ptr<XN> child;
     };
     fast_vector<Inserted, 2> m_inserted;
-    bool m_has_released = false;
     bool hasInsertedOnline(const Node<XN> &parent, const Node<XN> &child) const {
         for(auto &&x: m_list_changes) {
             if( !x.packet && (x.parent == parent.m_link) && (x.child == child.m_link))
