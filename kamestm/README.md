@@ -438,8 +438,13 @@ For progress also:
    it ends.  If its thread is stopped for good, others that need that node wait
    for good.  In this respect the STM is weaker than the textbook definition of
    lock-free.
-6. **Equal priority.**  Where transactions of higher priority keep a node busy all
-   the time, those of lower priority make no progress.  This is intended.
+6. **Equal priority: all `NORMAL`, or all `HIGHEST`.**  Where transactions of higher
+   priority keep a node busy all the time, those of lower priority make no progress.
+   This is intended.  Among those of low priority (`LOWEST`, `UI_DEFERRABLE`,
+   `SCRIPTING`), condition 4 need not hold: privilege expires there
+   ([Expiry](#collision-negotiation)), that of the oldest one included.  Such a
+   transaction can be made to throw if it still retries after 10 s
+   (`setStarvationHandler()`).
 7. The transaction's own code comes to an end, with all that runs inside it, and takes
    no nested `Snapshot` of the kind the Caution further up warns of.  The models have no
    transactions inside others, but for those that `insert()` runs; that other ones go on

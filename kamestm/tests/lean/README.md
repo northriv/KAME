@@ -389,7 +389,8 @@ Taken for granted.  If one of these fails, the theorems do not apply:
 - A transaction that has committed is not run again, nor written to.
 - A `Transaction` that has begun to write is not copied into a `Snapshot` by value.  The two would share the
   copies that it goes on writing to ([Limits](../../README.md#limits)).  Nothing in KAME does so.
-- For theorem 12, the rule `Yields`.  It was not proved for the C++, but tried with KAME c18e9dd35:
+- For theorem 12, the rule `Yields`.  It is meant for transactions that are all of priority `NORMAL`, or all `HIGHEST`; the
+  privileged tags of lower priorities expire.  It was not proved for the C++, but tried with KAME c18e9dd35:
   - With the tag of an old transaction on a node, and 2 or 4 threads that keep starting new ones, there was at
     most one write to that node later than 0.02 s after the tag, in 80 runs of 0.1 s.  A tag could be lost in a
     race; it was in 1 of 80 other runs, where it was set only once.  A transaction sets it again whenever it
