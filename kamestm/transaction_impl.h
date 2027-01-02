@@ -1615,6 +1615,12 @@ template <class XN>
 bool
 Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_after_insertion) {
     ScopedLookupMemoInvalidate<XN> _memo_guard(tr);
+    //An insert() that throws has inserted nothing: the next one of this attempt is not to see it.
+    struct TakeBack {
+        Transaction<XN> &tr;
+        bool armed;
+        ~TakeBack() {if(armed) tr.m_inserted.resize(tr.m_inserted.size() - 1);}
+    } take_back{tr, false};
     //In a cycle bundle() would go around until the stack ends.
     {
         auto *here = reverseLookup(tr.m_packet, true, tr.m_serial, true, nullptr);
@@ -1627,6 +1633,7 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
                 throw std::invalid_argument("insert(): this parent is the node itself, or is below it.");
         }
         tr.m_inserted.push_back({m_link, var}); //leadsBackTo() in raiseNumber() goes through this one as well.
+        take_back.armed = true;
         if(to_raise && here)
             var->raiseNumber(tr, *this, *this, number);
     }
@@ -1634,6 +1641,7 @@ Node<XN>::insert(Transaction<XN> &tr, const shared_ptr<XN> &var, bool online_aft
     //Two slots for the same linkage could never be bundled: a Snapshot would not end.
     if(packet->size() && (std::find(packet->subnodes()->begin(), packet->subnodes()->end(), var) != packet->subnodes()->end()))
         throw std::invalid_argument("insert(): the node is already in the list of this parent.");
+    take_back.armed = false;
     packet->subpackets() = packet->size() ? make_local_shared<PacketList>( *packet->subpackets()) : make_local_shared<PacketList>(SerialGenerator::gen());
     packet->subpackets()->m_serial = tr.m_serial;
     packet->m_missing = true;

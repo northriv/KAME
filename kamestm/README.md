@@ -127,7 +127,10 @@ Threads that nest the same nodes in opposite orders therefore do not wait for ea
 good, as they could up to 9.2 beta.  It also means that the inner ones go before every
 transaction of the same priority that has started after the outer one, for as long as that
 runs.  Keep such code short.  And do not change the thread's priority in there: how the inner
-ones tag and wait follows the priority at that moment, not their rank.
+ones tag and wait follows the priority at that moment, not their rank.  In 9.2 and 9.2.1 this
+could stop a node for good: where the outer one was of low priority, and an inner one of
+higher priority had started in the same microsecond and tagged the same node, the tag of the
+inner one stayed there, and other threads could not write to that node any more.
 
 ## Lock-free atomic shared pointer
 
@@ -541,7 +544,9 @@ does what the C++ does was checked by reading, and with random transactions.
   transaction, the old link still counts (`std::invalid_argument`).
 * The exception may be caught inside the closure.  The transaction then goes on
   without that insertion, and can be committed (from 7c1caa38e on; before, the numbers
-  could be out of order after that, and a cycle could pass).  That such a transaction
+  could be out of order after that, and a cycle could pass).  Up to 9.2.1, a later
+  `insert()` of the same try could take the failed one for done, and throw where there
+  was no cycle.  That such a transaction
   ends is not proved: see condition 9 [above](#what-is-guaranteed-from-92-beta-on).
 
 **A projected `Snapshot` can list a shared child whose value is on another branch.**
@@ -557,6 +562,14 @@ the projected snapshot for `tr`, where `tr[child]` can throw `NodeNotFoundError`
 after `tr.commit()` returned true: the payload is the live one by then.  Start
 another `Transaction`; one made from the `Snapshot` that `iterate_commit()`
 returned is fine.
+
+**A `Transaction` ends in the thread that has made it.**  Commit it there, or destroy it
+there.  Each thread keeps count of its own ones, for the sake of transactions inside others.
+If another thread ends one, those counts stay wrong in both: of priority `NORMAL` or
+`HIGHEST`, all later transactions of the first thread may have the start time of that one,
+and go before everybody else's.  In Python, mind exceptions: one that leaves
+`for tr in Transaction(node):` holds `tr` in its traceback, and may be passed on to another
+thread (a `Future` does so).  A `Snapshot` may go to any thread.
 
 **A `Snapshot` made from a `Transaction` that has begun to write is not a fixed one.**
 `Snapshot s(tr)` shares the copies that `tr` has made, and `tr` goes on writing to them
@@ -681,7 +694,7 @@ deterministically through the public API:
 | `transaction_insert_cycle_test` | `insert()` by several transactions that would make a cycle together, on several threads, or nested or side by side on one: one is thrown out, and the others are committed. Also a node that is moved while a leaf is inserted below it, one transaction that inserts and releases several nodes, a value that is written while its node is inserted, one thread alone, whose transaction must not make itself fail for ever, an exception that is caught inside the closure, and threads that do all this at random. The other thread cuts in at every allocation in turn, as above (not built on Windows) |
 | `transaction_claim_all_test` | white-box: a transaction ends even if another thread cuts in at every allocation of the library, because after `KAME_STM_CLAIM_ALL_RETRIES` retries it stamps every linkage before it reads it. Also how the retries are counted, and that such a stamp does not displace an older one (not built on Windows, like the test above) |
 | `transaction_same_start_test` | white-box: of two transactions that start in the same microsecond, one counts as the older, and takes the tags of the other |
-| `transaction_nested_test` | white-box: a transaction inside the closure of another one has the start time and the priority of that, and each clears its own tags; threads that nest the same nodes in opposite orders, or in random ones, all go on, and no update is lost |
+| `transaction_nested_test` | white-box: a transaction inside the closure of another one has the start time and the priority of that, and each clears its own tags; threads that nest the same nodes in opposite orders, or in random ones, all go on, and no update is lost. Also an inner one of another priority that has started in the same microsecond, and a thread at `HIGHEST` whose transaction counts as `NORMAL` |
 | `transaction_global_privilege_test` | white-box: with `KAME_PER_LINKAGE_PRIVILEGE=0`, a transaction that has the one privilege slot keeps it until it gives it back: after its commit, or before it waits for an older one |
 | `transaction_move_test` | white-box: the tags and the privilege of a transaction are cleared once, by the object that has them, also after a move (Python's `Transaction(node)` is moved) or a copy |
 | `transaction_reanchor_test` | white-box: `newTransactionUsingSnapshotFor` must not orphan planted stamps when it re-anchors the snapshot base; and throws `NodeNotFoundError`, which can be caught, if the node has left the supernode |

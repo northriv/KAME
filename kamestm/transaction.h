@@ -1801,7 +1801,7 @@ public:
     //! below give the exceptions).  Also pushes the linkage onto
     //! m_tagged_linkages, the list that drop_tags_n_privilege() walks.
     //!
-    //! \return whether OUR stamp owns \a link's slot when this returns —
+    //! \return whether OUR stamp owns \a link's slot with privilege when this returns —
     //! the same predicate `NegotiationCounter::i_am_privileged_now` computes,
     //! but from the load and the CAS this function already performs,
     //! so the caller pays nothing for it.  A caller that tags BEFORE acquiring
@@ -1810,11 +1810,11 @@ public:
     //! a peer overwriting in it would send us down the weak acquire even
     //! though our stamp had landed.
     //!
-    //! Note the two ways the answer can be true.  Either we preempted and the
-    //! CAS succeeded, or we did not preempt because the slot ALREADY carries
-    //! our own privileged stamp (`_diff == 0` against ourselves, from an
-    //! earlier touch of this Linkage in the same Snapshot) — the dedup path
-    //! below.  Reporting "did I store?" would call that second case a loss.
+    //! Note the two ways the answer can be true.  Either we preempted with a
+    //! privileged stamp and the CAS succeeded, or we did not preempt because
+    //! the slot ALREADY carries our own privileged stamp (`_diff == 0` against
+    //! ourselves, from an earlier touch of this Linkage in the same Snapshot)
+    //! — the dedup path below.  Reporting "did I store?" would call that second case a loss.
     bool tag_as_contender(const local_shared_ptr<typename Node<XN>::Linkage> &link) noexcept {
         // Atomically claim the linkage's priority slot iff it is empty OR its
         // stamp is YOUNGER than ours (signed_diff_us_packed(): by the µs
@@ -1905,7 +1905,9 @@ public:
             _preempt = true;
         } else {
             int64_t _diff = NC::signed_diff_us_packed(cur, my_stamp);
-            _ours = (_diff == 0);
+            // Of an inner Tx that has started in the same µs as the one around it, but
+            // at another priority, the stamp is its own: the outer one would not clear it.
+            _ours = (NC::strip_kind(cur) == NC::strip_kind(my_stamp));
             const bool _i_am_priv  = NC::is_priv_stamp(my_stamp);
             const bool _cur_is_priv = NC::is_priv_stamp(cur);
             // Rule 0 (per user; patience-gated): a HIGHEST tagger strips a
@@ -2134,14 +2136,17 @@ public:
             // into the period EMA and pollute the gate-return signal.
         }
 
-        // Whether our stamp owns the slot now.  When we preempted, the CAS
-        // above already proved it (we would have returned false otherwise).
-        // When we did not, the slot is somebody's -- possibly OURS, from an
-        // earlier touch in this Snapshot -- and the test is the one
-        // `i_am_privileged_now` applies, evaluated on the `cur` we loaded at
-        // the top rather than on a fresh read.
+        // Whether our stamp owns the slot now, as a privilege claim.  When we
+        // preempted, the CAS above already proved that it is there (we would have
+        // returned false otherwise), and its kind tells the rest: a thread at
+        // HIGHEST may run a Tx whose stamp is NORMAL.  When we did not, the
+        // slot is somebody's -- possibly OURS, from an earlier touch in this
+        // Snapshot -- and the test is the one `i_am_privileged_now` applies,
+        // evaluated on the `cur` we loaded at the top rather than on a fresh
+        // read.
         const bool _mine_now = _preempt
-            || (NC::is_priv_stamp(cur)
+            ? NC::is_priv_stamp(my_stamp)
+            : (NC::is_priv_stamp(cur)
                 && NC::stamp_tid(cur) == NC::stamp_tid(my_stamp));
 
         // In the list already, or in that of the transaction around this one,
@@ -2887,7 +2892,8 @@ private:
         local_shared_ptr<typename Node<XN>::Packet> packet;
     };
     fast_vector<ListChange, 2> m_list_changes;
-    //! All that this attempt has inserted, released since or not.  \sa Node::leadsBackTo().
+    //! All that this attempt has inserted, released since or not, but not what insert()
+    //! has thrown an exception for.  \sa Node::leadsBackTo().
     struct Inserted {
         LinkagePtr parent;
         shared_ptr<XN> child;

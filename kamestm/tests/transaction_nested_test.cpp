@@ -150,6 +150,72 @@ static void stamps() {
     expect("nothing is left behind a low priority", !tagged(a) && !tagged(b) && nothing_held());
 }
 
+//! The inner one has started in the same microsecond as the outer one, of low priority, and
+//! tags the same Linkage.  Until 2027-01-02 it took its own stamp for that of the outer one
+//! and left it there.  As it never expires, nobody else could write to the node any more.
+static void same_microsecond() {
+    Sp a(make()), b(make());
+    auto slot = [&] {return a->m_link->m_transaction_started_time.load();};
+    for(auto priority: {Priority::HIGHEST, Priority::NORMAL}) {
+        ScopedPriority low(Priority::LOWEST);
+        Transaction outer( *b);
+        outer.tag_as_contender(a->m_link);
+        const auto start = outer.m_started_time;
+        expect("tag of the outer one", NC::strip_kind(slot()) == start);
+        {
+            ScopedPriority scope(priority);
+            Transaction inner( *make());
+            inner.drop_tags_n_privilege();
+            inner.m_started_time = NC::pack_stamp(NC::stamp_us(start), NC::my_tid_lo())
+                | NC::prio_mask_for_current_priority();
+            if(priority == Priority::NORMAL)
+                inner.m_retries.count = KAME_STM_CLAIM_ALL_RETRIES; //only then it may.
+            expect("over the tag of the outer one", inner.tag_as_contender(a->m_link));
+            expect("tag of the inner one", NC::strip_kind(slot()) == inner.m_started_time);
+        }
+        expect("the inner one clears its tag", !tagged(a));
+        outer.tag_as_contender(a->m_link);
+        expect("the outer one is back", NC::strip_kind(slot()) == start);
+    }
+    expect("nothing is left after the same microsecond", !tagged(a) && !tagged(b) && nothing_held());
+    //By the clock, whatever that gives.
+    ScopedPriority low(Priority::LOWEST);
+    for(int i = 0; i < 3000; ++i) {
+        bool first = true;
+        a->iterate_commit([&](Transaction &tr) {
+            if(first) {
+                ScopedPriority scope(Priority::HIGHEST);
+                a->iterate_commit([&](Transaction &tr) {tr[ *a].m_x += 1;});
+            }
+            first = false;
+            tr[ *a].m_x += 1;
+        });
+        if(tagged(a)) {
+            expect("nothing is left by the clock", false);
+            break;
+        }
+    }
+}
+
+//! A thread at HIGHEST, inside a NORMAL transaction: tag_as_contender() must not promise a
+//! privilege that the stamp does not show to the others.
+static void promised_privilege() {
+    Sp a(make()), b(make());
+    Transaction outer( *a);
+    outer.tag_as_contender(a->m_link);
+    ScopedPriority scope(Priority::HIGHEST);
+    Transaction inner( *make());
+    for(auto retries: {0, KAME_STM_CLAIM_ALL_RETRIES}) {
+        inner.m_retries.count = retries;
+        for(int i: {0, 1}) {
+            (void)i;
+            const bool promised = inner.tag_as_contender(b->m_link);
+            expect("privilege as in the stamp", promised == NC::i_am_privileged_now(inner.m_started_time, b->m_link.get()));
+            expect("privilege by retries only", promised == (retries != 0));
+        }
+    }
+}
+
 //! Two threads nest \a a and \a b in opposite orders, and two more write to them.
 static void opposite_orders(int closure_us, int commits) {
     Watchdog watchdog("opposite orders");
@@ -258,6 +324,8 @@ struct RandomNesting {
 
 int main() {
     stamps();
+    same_microsecond();
+    promised_privilege();
     opposite_orders(0, 2000);
     opposite_orders(50, 1000);
     opposite_orders(500, 100);

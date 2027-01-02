@@ -38,7 +38,7 @@
 //! (10) One thread alone: no transaction makes itself fail for ever, by what raiseNumber() does
 //!     to nodes that are in its tree and also below one that is not.
 //! (11) An insert() that throws, and whose exception is caught: the transaction goes on, and is
-//!     committed without that insertion.
+//!     committed without that insertion, which does not stand in the way of another one.
 //!
 //! After each of them, the number of each child is larger than that of its parent
 //! (Packet::m_number), which excludes a cycle.  White-box (-fno-access-control).
@@ -725,6 +725,38 @@ static void caught() {
     catch(std::invalid_argument &) {}
 }
 
+//! 3 > 4, 0 > 3, and 1 > 2, where 2 is not in the tree of the transaction: 3 cannot be inserted
+//! into 2, and this throws.  Then 1 is inserted into 4.  It would be a cycle only with 2 > 3.
+static void caught_then_another() {
+    Run run{"caught, then another", 0, 0};
+    std::vector<Sp> x(5);
+    for(int i: {1, 2, 0, 3, 4}) //1 is to be raised above 4.
+        x[i] = run.node();
+    x[3]->insert(x[4]); x[1]->insert(x[2]); x[0]->insert(x[3]);
+    int thrown = 0, attempts = 0;
+    bool committed = false;
+    try {
+        x[0]->iterate_commit_if([&](Transaction &tr) -> bool {
+            thrown = 0;
+            if(++attempts > 100)
+                throw std::runtime_error("does not end");
+            try {
+                x[2]->insert(tr, x[3]);
+            }
+            catch(LongNode::NodeNotFoundError &) {
+                ++thrown;
+            }
+            return x[4]->insert(tr, x[1]);
+        });
+        committed = true;
+    }
+    catch(std::exception &) {}
+    run.expect("exceptions", thrown, 1);
+    run.expect("committed", committed, 1);
+    run.expect("children of 4", children(x[4]), 1);
+    run.expect("children of 2", children(x[2]), 0);
+}
+
 int main(int argc, char **argv) {
     int rounds = (argc > 1) ? atoi(argv[1]) : 2000;
     other_way_round();
@@ -736,6 +768,7 @@ int main(int argc, char **argv) {
     ends_otherwise();
     alone();
     caught();
+    caught_then_another();
     if( !s_failures)
         for(int n = 2; n <= 4; ++n)
             ring(n, rounds);
