@@ -44,7 +44,7 @@ BUILT_IN = (('NI-488.2', 'charinterface', 'NI4882.DLL'.encode('utf-16le')),
             ("KAME's own NI USB-GPIB driver", 'charinterface', b'NiGpibDriver'),
             ('NI-DAQmx', 'nidaq', b'nicaiu.dll'))
 #DLLs of drivers which not every PC has: a module that needs one is not loaded there.
-OPTIONAL_DLLS = {'nicaiu.dll'}
+OPTIONAL_DLLS = {'nicaiu.dll', 'dwf.dll'}
 
 failed, skipped = [], []
 

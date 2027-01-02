@@ -11,8 +11,9 @@ rem UCRT64 was taken before for a header it had, and the last python3.* found fo
 rem the library, whatever kame.exe was linked against.
 set "KAME_PY="
 set "MSYS2_PYLIB="
+rem In quotes below: a ")" of the path, as in "kame (1)", would end the block.
 if not exist "%~1" (
-    echo %~1 was not found.
+    echo "%~1" was not found.
     exit /b 1
 )
 if defined MSYS2_PREFIX (
@@ -24,7 +25,7 @@ if defined MSYS2_PREFIX (
 )
 if defined KAME_PY exit /b 0
 
-echo No MSYS2 environment fits %~1.
+echo No MSYS2 environment fits "%~1".
 for /l %%n in (8,1,30) do findstr /m /l /c:"libpython3.%%n.dll" "%~1" >nul 2>&1 && echo   It was built with Python 3.%%n.
 if defined MSYS2_PREFIX echo   MSYS2_PREFIX is %MSYS2_PREFIX%.
 for %%f in ("C:\msys64\ucrt64\bin\libpython3.*.dll" "C:\msys64\mingw64\bin\libpython3.*.dll") do echo   MSYS2 has %%f

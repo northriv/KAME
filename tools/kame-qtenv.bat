@@ -39,8 +39,10 @@ if exist "%QTCACHE%" (
     rem Caches written before 2026-12-29 end in a space (see step 4): `if exist`
     rem ignores it, but PATH got "...\llvm-mingw_64 \bin".  %%~f drops it.
     for %%F in ("!QTCORE!") do set "QTCORE=%%~fF"
+    rem Of an empty file, %%~f makes the current directory.
+    for %%F in ("!QTCORE!") do if /i not "%%~nxF"=="Qt6Core.dll" set "QTCORE="
     if not exist "!QTCORE!" (
-        echo Cached Qt path no longer exists; searching again.
+        echo The cached Qt path is not valid any more; searching again.
         del "%QTCACHE%" 2>nul
         set "QTCORE="
     )

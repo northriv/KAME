@@ -27,7 +27,10 @@ if os.name == 'nt':
 	for p in reversed(os.environ['PATH'].split(os.pathsep)):
 		if os.path.isdir(p) and (os.path.exists(os.path.join(p, _pydll)) or not any(
 				os.path.exists(os.path.join(p, f)) for f in ('libpython3.dll', 'python3.dll'))):
-			os.add_dll_directory(p)
+			try:
+				os.add_dll_directory(p)
+			except OSError:
+				pass #Windows refuses a relative one, such as '.'.
 else:
 	try:
 		multiprocessing.set_start_method('fork') #needed for Apple silicon

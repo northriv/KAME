@@ -560,18 +560,21 @@ win32-*g++ {
         INCLUDEPATH += $${_PRO_FILE_PWD_}/$${PRI_DIR}../ruby/.ext/include/x64-mingw32
         LIBS += $$files($${_PRO_FILE_PWD_}/$${PRI_DIR}../ruby/lib*msvcrt-ruby*[0-9].dll.a)
         message("using ruby from ../ruby.")
+        CONFIG += ruby_found
     }
     else {
     #for msys64 ruby
         RUBYH = $$files("$${MSYS2_PREFIX}/include/ruby-*")
-        INCLUDEPATH += $${RUBYH}
-        INCLUDEPATH += $${RUBYH}/x64-mingw32
-        INCLUDEPATH += $${RUBYH}/x64-mingw-ucrt
-        #libx64-msvcrt-ruby*.dll.a (MINGW64) or libx64-ucrt-ruby*.dll.a (UCRT64)
-        LIBS += $$files($${MSYS2_PREFIX}/lib/libx64-*-ruby*[0-9].dll.a)
-        message("using ruby from msys2.")
+        !isEmpty(RUBYH) {
+            INCLUDEPATH += $${RUBYH}
+            INCLUDEPATH += $${RUBYH}/x64-mingw32
+            INCLUDEPATH += $${RUBYH}/x64-mingw-ucrt
+            #libx64-msvcrt-ruby*.dll.a (MINGW64) or libx64-ucrt-ruby*.dll.a (UCRT64)
+            LIBS += $$files($${MSYS2_PREFIX}/lib/libx64-*-ruby*[0-9].dll.a)
+            message("using ruby from msys2.")
+            CONFIG += ruby_found
+        }
     }
-    CONFIG += ruby_found
   }
     !no_python: greaterThan(QT_MAJOR_VERSION, 5) {
         pythons="$${MSYS2_PREFIX}/bin/python.exe"
